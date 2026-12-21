@@ -33,7 +33,7 @@ const DOC_TYPES = [
 ] as const;
 
 export function AcademicGeneratorPage({ onOpenEditor }: AcademicGeneratorPageProps) {
-  const { user, profile, locale, recordAiUsage } = useAuth();
+  const { user, profile, isUnlimited, locale, recordAiUsage } = useAuth();
   const { showToast } = useToast();
   const [docType, setDocType] = useState<(typeof DOC_TYPES)[number]['id']>('rapport_stage');
   const [action, setAction] = useState<'generate' | 'outline' | 'expand_section' | 'rephrase' | 'correct' | 'summarize'>('outline');
@@ -56,7 +56,7 @@ export function AcademicGeneratorPage({ onOpenEditor }: AcademicGeneratorPagePro
       setError('Veuillez indiquer le sujet ou le thème de votre document académique.');
       return;
     }
-    if (profile && profile.aiUsedThisMonth >= profile.aiQuotaLimit) {
+    if (!isUnlimited && profile && profile.aiUsedThisMonth >= profile.aiQuotaLimit) {
       const msg = 'Votre quota mensuel de requêtes IA est atteint. Passez à une offre supérieure depuis la page Tarifs.';
       setError(msg);
       showToast(msg, 'warning');

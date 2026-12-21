@@ -33,7 +33,7 @@ const QUICK_ACTIONS = [
 ] as const;
 
 export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
-  const { user, profile, locale, recordAiUsage } = useAuth();
+  const { user, profile, isUnlimited, locale, recordAiUsage } = useAuth();
   const { showToast } = useToast();
   const [sessions, setSessions] = useState<AssistantSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -154,7 +154,7 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
 
   const sendPrompt = async (action: string, textToSend: string) => {
     if (!user || !textToSend.trim()) return;
-    if (profile && profile.aiUsedThisMonth >= profile.aiQuotaLimit) {
+    if (!isUnlimited && profile && profile.aiUsedThisMonth >= profile.aiQuotaLimit) {
       const msg = 'Votre quota mensuel de requêtes IA est atteint. Passez à une offre supérieure depuis la page Tarifs.';
       setError(msg);
       showToast(msg, 'warning');

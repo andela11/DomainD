@@ -40,6 +40,7 @@ import type {
   UserRole,
 } from '../types/documind.ts';
 import { db, handleFirestoreError, OperationType } from './firebase.ts';
+import { isPrimaryAdminEmail, PRIMARY_ADMIN_EMAIL } from './permissions.ts';
 import { countWords, htmlToPlainText, sanitizeHtml } from './sanitizeHtml.ts';
 
 // --- User Profiles ---
@@ -866,7 +867,14 @@ export async function adminUpdateUser(
     aiUsedThisMonth: number;
     planExpiresAt: Timestamp;
   }>,
+  targetEmail?: string,
 ): Promise<void> {
+  if (updates.role === 'admin' && !isPrimaryAdminEmail(targetEmail)) {
+    throw new Error(`Seul le compte ${PRIMARY_ADMIN_EMAIL} peut recevoir le rôle Administrateur.`);
+  }
+  if (targetEmail && isPrimaryAdminEmail(targetEmail) && updates.suspended === true) {
+    throw new Error(`Le compte administrateur principal (${PRIMARY_ADMIN_EMAIL}) ne peut pas être suspendu.`);
+  }
   try {
     await updateDoc(doc(db, 'users', uid), {
       ...updates,

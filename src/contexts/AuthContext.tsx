@@ -17,12 +17,15 @@ import {
   getUserProfile,
   updateUserProfileFields,
 } from '../lib/firestoreService.ts';
+import { hasUnlimitedQuota, isSuperAdmin } from '../lib/permissions.ts';
 import type { Locale, UserProfile } from '../types/documind.ts';
 
 interface AuthContextValue {
   authReady: boolean;
   user: User | null;
   profile: UserProfile | null;
+  isAdmin: boolean;
+  isUnlimited: boolean;
   locale: Locale;
   setLocale: (loc: Locale) => void;
   refreshProfile: () => Promise<void>;
@@ -180,6 +183,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const recordAiUsage = useCallback(async () => {
     if (!auth.currentUser) return;
+    if (hasUnlimitedQuota(auth.currentUser)) {
+      return;
+    }
     await consumeOneAiQuota(auth.currentUser.uid);
     setProfile((prev) =>
       prev
@@ -191,12 +197,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     );
   }, []);
 
+  const isAdmin = isSuperAdmin(user);
+  const isUnlimited = hasUnlimitedQuota(user);
+
   return (
     <AuthContext.Provider
       value={{
         authReady,
         user,
         profile,
+        isAdmin,
+        isUnlimited,
         locale,
         setLocale,
         refreshProfile,

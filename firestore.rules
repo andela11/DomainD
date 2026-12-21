@@ -358,7 +358,8 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          isAdmin() ||
+          (isAdmin() &&
+            (incoming().role != 'admin' || existing().email == 'andelacyrille11@gmail.com')) ||
           (isOwnerUid(userId) &&
             incoming().role == existing().role &&
             incoming().plan == existing().plan &&

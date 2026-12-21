@@ -54,7 +54,7 @@ const AI_ACTIONS = [
 ] as const;
 
 export function EditorPage({ documentId, onDocumentCreated }: EditorPageProps) {
-  const { user, profile, locale, recordAiUsage } = useAuth();
+  const { user, profile, isUnlimited, locale, recordAiUsage } = useAuth();
   const { showToast } = useToast();
   const editorRef = useRef<HTMLDivElement>(null);
   const autosaveTimer = useRef<number | null>(null);
@@ -227,7 +227,7 @@ export function EditorPage({ documentId, onDocumentCreated }: EditorPageProps) {
 
   const runEditorAiAction = async (actionId: (typeof AI_ACTIONS)[number]['id'], actionLabel: string) => {
     if (!editorRef.current || !user) return;
-    if (profile && profile.aiUsedThisMonth >= profile.aiQuotaLimit) {
+    if (!isUnlimited && profile && profile.aiUsedThisMonth >= profile.aiQuotaLimit) {
       const msg = 'Votre quota mensuel de requêtes IA est atteint. Passez à une offre supérieure depuis votre Profil ou la page Tarifs.';
       setError(msg);
       showToast(msg, 'warning');

@@ -30,7 +30,7 @@ import {
 import { PricingPage } from './PricingPage.tsx';
 
 export function ProfilePage({ onNavigate }: { onNavigate: (route: RouteKey) => void }) {
-  const { user, profile, saveProfileFields, resendVerificationEmail, resetPassword, logout } = useAuth();
+  const { user, profile, isUnlimited, saveProfileFields, resendVerificationEmail, resetPassword, logout } = useAuth();
   const { showToast } = useToast();
 
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
@@ -260,22 +260,26 @@ export function ProfilePage({ onNavigate }: { onNavigate: (route: RouteKey) => v
               <div className="flex justify-between">
                 <span className="text-slate-500">Offre active</span>
                 <span className="font-semibold text-[#2563EB]">
-                  {PLAN_LABELS[profile?.plan ?? 'free']}
+                  {isUnlimited ? 'Administrateur (illimité)' : PLAN_LABELS[profile?.plan ?? 'free']}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Échéance</span>
-                <span className="font-medium text-[#0A1128] tabular-nums">{expiresLabel}</span>
+                <span className="font-medium text-[#0A1128] tabular-nums">
+                  {isUnlimited ? 'Aucune expiration' : expiresLabel}
+                </span>
               </div>
               <div className="flex justify-between tabular-nums">
                 <span className="text-slate-500">Quotas IA</span>
                 <span className="font-medium text-[#0A1128]">
-                  {profile?.aiUsedThisMonth ?? 0} / {profile?.aiQuotaLimit ?? 25}
+                  {isUnlimited ? 'Illimité' : `${profile?.aiUsedThisMonth ?? 0} / ${profile?.aiQuotaLimit ?? 25}`}
                 </span>
               </div>
               <div className="flex justify-between tabular-nums">
                 <span className="text-slate-500">Limite documents</span>
-                <span className="font-medium text-[#0A1128]">{profile?.docQuotaLimit ?? 20}</span>
+                <span className="font-medium text-[#0A1128]">
+                  {isUnlimited ? 'Illimité' : (profile?.docQuotaLimit ?? 20)}
+                </span>
               </div>
             </div>
 

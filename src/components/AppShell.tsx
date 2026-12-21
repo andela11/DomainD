@@ -28,14 +28,10 @@ interface AppShellProps {
 }
 
 export function AppShell({ activeRoute, pageTitle, onNavigate, onCreateBlankDoc, children }: AppShellProps) {
-  const { user, profile, locale, setLocale, logout, resendVerificationEmail } = useAuth();
+  const { user, profile, isAdmin, isUnlimited, locale, setLocale, logout, resendVerificationEmail } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [verificationSent, setVerificationSent] = useState(false);
   const copy = getCopy(locale);
-
-  const isAdmin =
-    profile?.role === 'admin' ||
-    (user?.emailVerified === true && user.email === 'andelacyrille11@gmail.com');
 
   const navItems: Array<{ key: RouteKey; label: string; icon: typeof LayoutDashboard }> = [
     { key: 'dashboard', label: copy.sidebar.dashboard, icon: LayoutDashboard },
@@ -119,16 +115,18 @@ export function AppShell({ activeRoute, pageTitle, onNavigate, onCreateBlankDoc,
         {profile && (
           <div className="text-xs text-slate-400 space-y-1.5">
             <div className="flex items-center justify-between">
-              <span>{PLAN_LABELS[profile.plan]}</span>
+              <span>{isUnlimited ? 'Administrateur' : PLAN_LABELS[profile.plan]}</span>
               <span className="font-mono tabular-nums text-slate-300">
-                {profile.aiUsedThisMonth}/{profile.aiQuotaLimit} IA
+                {isUnlimited ? 'Illimité' : `${profile.aiUsedThisMonth}/${profile.aiQuotaLimit} IA`}
               </span>
             </div>
             <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden">
               <div
-                className="h-full bg-[#2563EB] transition-all"
+                className={`h-full transition-all ${isUnlimited ? 'bg-emerald-500' : 'bg-[#2563EB]'}`}
                 style={{
-                  width: `${Math.min(100, Math.round((profile.aiUsedThisMonth / Math.max(1, profile.aiQuotaLimit)) * 100))}%`,
+                  width: isUnlimited
+                    ? '100%'
+                    : `${Math.min(100, Math.round((profile.aiUsedThisMonth / Math.max(1, profile.aiQuotaLimit)) * 100))}%`,
                 }}
               />
             </div>

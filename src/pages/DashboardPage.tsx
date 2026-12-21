@@ -27,7 +27,7 @@ interface DashboardPageProps {
 }
 
 export function DashboardPage({ onNavigate, onOpenEditor, onOpenDetail, onCreateBlankDoc }: DashboardPageProps) {
-  const { user, profile } = useAuth();
+  const { user, profile, isUnlimited } = useAuth();
   const [recentDocs, setRecentDocs] = useState<DocumentRecord[]>([]);
   const [activities, setActivities] = useState<ActivityLog[]>([]);
   const [loading, setLoading] = useState(true);
@@ -84,22 +84,24 @@ export function DashboardPage({ onNavigate, onOpenEditor, onOpenDetail, onCreate
             {loading ? '—' : recentDocs.length}
           </p>
           <p className="text-xs text-slate-400 mt-1 tabular-nums">
-            Limite : {profile?.docQuotaLimit ?? 20}
+            Limite : {isUnlimited ? 'Illimité' : (profile?.docQuotaLimit ?? 20)}
           </p>
         </div>
         <div className="p-5">
           <p className="text-xs font-medium text-slate-500">Quotas IA restants</p>
           <p className="font-display text-2xl font-bold text-[#2563EB] tabular-nums mt-1">
-            {quotaRemaining}
+            {isUnlimited ? 'Illimité' : quotaRemaining}
           </p>
           <p className="text-xs text-slate-400 mt-1 tabular-nums">
-            {profile?.aiUsedThisMonth ?? 0} utilisés sur {profile?.aiQuotaLimit ?? 25}
+            {isUnlimited
+              ? 'Accès administrateur sans limite'
+              : `${profile?.aiUsedThisMonth ?? 0} utilisés sur ${profile?.aiQuotaLimit ?? 25}`}
           </p>
         </div>
         <div className="p-5">
           <p className="text-xs font-medium text-slate-500">Abonnement actuel</p>
           <p className="font-display text-xl font-bold text-[#0A1128] mt-1.5">
-            {PLAN_LABELS[profile?.plan ?? 'free']}
+            {isUnlimited ? 'Administrateur' : PLAN_LABELS[profile?.plan ?? 'free']}
           </p>
           <button
             onClick={() => onNavigate('profile')}

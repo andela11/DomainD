@@ -19,6 +19,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { useAuth } from '../contexts/AuthContext.tsx';
 import { useToast } from '../contexts/ToastContext.tsx';
 import { fetchAiStatus, type AiStatusResponse } from '../lib/apiClient.ts';
+import { isPrimaryAdminEmail } from '../lib/permissions.ts';
 import {
   adminCreateTemplate,
   adminDeleteTemplate,
@@ -61,12 +62,8 @@ import {
 type AdminTab = 'overview' | 'users' | 'plans' | 'payments' | 'templates' | 'ai_logs';
 
 export function AdminPage() {
-  const { user, profile } = useAuth();
+  const { user, isAdmin } = useAuth();
   const { showToast } = useToast();
-
-  const isAdmin =
-    profile?.role === 'admin' ||
-    (user?.emailVerified === true && user.email === 'andelacyrille11@gmail.com');
 
   const [tab, setTab] = useState<AdminTab>('overview');
   const [loading, setLoading] = useState(true);
@@ -209,7 +206,7 @@ export function AdminPage() {
     if (!user) return;
     setBusyId(target.uid);
     try {
-      await adminUpdateUser(target.uid, updates);
+      await adminUpdateUser(target.uid, updates, target.email);
       await writeAuditLog({
         actorId: user.uid,
         actorEmail: user.email || '',
@@ -512,58 +509,70 @@ export function AdminPage() {
                           <p className="text-[11px] text-slate-500">{u.email}</p>
                         </td>
                         <td className="py-3">
-                          <select
-                            disabled={busyId === u.uid}
-                            value={u.role}
-                            onChange={(e) =>
-                              void handleUserChange(
-                                u,
-                                { role: e.target.value as UserRole },
-                                'user_role_changed',
-                              )
-                            }
-                            className="px-2 py-1 border border-slate-300 rounded-md bg-white text-xs"
-                          >
-                            {Object.entries(ROLE_LABELS).map(([k, v]) => (
-                              <option key={k} value={k}>
-                                {v}
-                              </option>
-                            ))}
-                          </select>
+                          {isPrimaryAdminEmail(u.email) ? (
+                            <span className="inline-block px-2 py-1 rounded-md bg-blue-50 text-[#1D4ED8] text-xs font-semibold">
+                              Administrateur (principal)
+                            </span>
+                          ) : (
+                            <select
+                              disabled={busyId === u.uid}
+                              value={u.role === 'admin' ? 'user' : u.role}
+                              onChange={(e) =>
+                                void handleUserChange(
+                                  u,
+                                  { role: e.target.value as UserRole },
+                                  'user_role_changed',
+                                )
+                              }
+                              className="px-2 py-1 border border-slate-300 rounded-md bg-white text-xs"
+                            >
+                              {Object.entries(ROLE_LABELS)
+                                .filter(([k]) => k !== 'admin')
+                                .map(([k, v]) => (
+                                  <option key={k} value={k}>
+                                    {v}
+                                  </option>
+                                ))}
+                            </select>
+                          )}
                         </td>
                         <td className="py-3">
-                          <select
-                            disabled={busyId === u.uid}
-                            value={
-                              u.plan === 'student'
-                                ? 'personal'
-                                : u.plan === 'enterprise'
-                                  ? 'business'
-                                  : u.plan
-                            }
-                            onChange={(e) => {
-                              const nextPlan = e.target.value as OfficialPlanId;
-                              const def = plans.find((p) => p.id === nextPlan);
-                              void handleUserChange(
-                                u,
-                                {
-                                  plan: nextPlan,
-                                  aiQuotaLimit: def?.aiQuotaLimit ?? 25,
-                                  docQuotaLimit: def?.docQuotaLimit ?? 20,
-                                },
-                                'user_plan_changed',
-                              );
-                            }}
-                            className="px-2 py-1 border border-slate-300 rounded-md bg-white text-xs"
-                          >
-                            <option value="free">Free</option>
-                            <option value="personal">Personal</option>
-                            <option value="pro">Pro</option>
-                            <option value="business">Business</option>
-                          </select>
+                          {isPrimaryAdminEmail(u.email) ? (
+                            <span className="text-xs font-semibold text-emerald-700">Illimité</span>
+                          ) : (
+                            <select
+                              disabled={busyId === u.uid}
+                              value={
+                                u.plan === 'student'
+                                  ? 'personal'
+                                  : u.plan === 'enterprise'
+                                    ? 'business'
+                                    : u.plan
+                              }
+                              onChange={(e) => {
+                                const nextPlan = e.target.value as OfficialPlanId;
+                                const def = plans.find((p) => p.id === nextPlan);
+                                void handleUserChange(
+                                  u,
+                                  {
+                                    plan: nextPlan,
+                                    aiQuotaLimit: def?.aiQuotaLimit ?? 25,
+                                    docQuotaLimit: def?.docQuotaLimit ?? 20,
+                                  },
+                                  'user_plan_changed',
+                                );
+                              }}
+                              className="px-2 py-1 border border-slate-300 rounded-md bg-white text-xs"
+                            >
+                              <option value="free">Free</option>
+                              <option value="personal">Personal</option>
+                              <option value="pro">Pro</option>
+                              <option value="business">Business</option>
+                            </select>
+                          )}
                         </td>
                         <td className="py-3 font-mono tabular-nums text-slate-700">
-                          {u.aiUsedThisMonth} / {u.aiQuotaLimit}
+                          {isPrimaryAdminEmail(u.email) ? 'Illimité' : `${u.aiUsedThisMonth} / ${u.aiQuotaLimit}`}
                         </td>
                         <td className="py-3">
                           {u.suspended ? (
@@ -577,7 +586,7 @@ export function AdminPage() {
                         <td className="py-3 text-right">
                           <button
                             type="button"
-                            disabled={busyId === u.uid || u.uid === user?.uid}
+                            disabled={busyId === u.uid || u.uid === user?.uid || isPrimaryAdminEmail(u.email)}
                             onClick={() =>
                               void handleUserChange(
                                 u,

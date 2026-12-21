@@ -20,7 +20,7 @@ interface CoverLetterResponse {
 }
 
 export function CoverLetterPage({ onOpenEditor }: CoverLetterPageProps) {
-  const { user, profile, locale, recordAiUsage } = useAuth();
+  const { user, profile, isUnlimited, locale, recordAiUsage } = useAuth();
   const { showToast } = useToast();
   const [style, setStyle] = useState<'classique' | 'moderne' | 'concis' | 'tres_professionnel'>('moderne');
   const [candidateName, setCandidateName] = useState(profile?.displayName || '');
@@ -46,7 +46,7 @@ export function CoverLetterPage({ onOpenEditor }: CoverLetterPageProps) {
       setError('Veuillez renseigner votre nom, le poste recherché et l’entreprise.');
       return;
     }
-    if (profile && profile.aiUsedThisMonth >= profile.aiQuotaLimit) {
+    if (!isUnlimited && profile && profile.aiUsedThisMonth >= profile.aiQuotaLimit) {
       const msg = 'Votre quota mensuel de requêtes IA est atteint. Passez à une offre supérieure depuis la page Tarifs.';
       setError(msg);
       showToast(msg, 'warning');

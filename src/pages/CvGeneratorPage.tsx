@@ -95,7 +95,7 @@ function buildCvHtml(data: CvFormData): string {
 }
 
 export function CvGeneratorPage({ onOpenEditor }: CvGeneratorPageProps) {
-  const { user, profile, locale, recordAiUsage } = useAuth();
+  const { user, profile, isUnlimited, locale, recordAiUsage } = useAuth();
   const { showToast } = useToast();
   const [template, setTemplate] = useState<CvTemplateId>('moderne');
   const [mode, setMode] = useState<'generate' | 'adapt' | 'improve_imported'>('generate');
@@ -182,7 +182,7 @@ export function CvGeneratorPage({ onOpenEditor }: CvGeneratorPageProps) {
   };
 
   const handleOptimize = async () => {
-    if (profile && profile.aiUsedThisMonth >= profile.aiQuotaLimit) {
+    if (!isUnlimited && profile && profile.aiUsedThisMonth >= profile.aiQuotaLimit) {
       const msg = 'Votre quota mensuel de requêtes IA est atteint. Passez à une offre supérieure depuis la page Tarifs.';
       setError(msg);
       showToast(msg, 'warning');
