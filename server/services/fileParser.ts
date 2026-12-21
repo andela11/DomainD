@@ -10,8 +10,17 @@ export interface ParsedUploadedFile {
   sizeBytes: number;
 }
 
-const ALLOWED_EXTENSIONS = new Set(['.pdf', '.docx', '.txt']);
+const TEXT_EXTENSIONS = new Set(['.txt', '.md', '.csv', '.json']);
+const ALLOWED_EXTENSIONS = new Set(['.pdf', '.docx', ...TEXT_EXTENSIONS]);
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
+const MAX_FILENAME_LEN = 200;
+
+function normalizeFileName(name: string): string {
+  if (name.length <= MAX_FILENAME_LEN) return name;
+  const ext = path.extname(name);
+  const stem = name.slice(0, Math.max(1, MAX_FILENAME_LEN - ext.length));
+  return `${stem}${ext}`;
+}
 
 function decodeUploadedFileName(rawName: string): string {
   const base = path.basename(rawName || 'document');
@@ -20,13 +29,13 @@ function decodeUploadedFileName(rawName: string): string {
     try {
       const decoded = Buffer.from(base, 'latin1').toString('utf8');
       if (!decoded.includes('\uFFFD')) {
-        return decoded;
+        return normalizeFileName(decoded);
       }
     } catch {
-      return base;
+      return normalizeFileName(base);
     }
   }
-  return base;
+  return normalizeFileName(base);
 }
 
 class FileValidationError extends Error {
@@ -53,20 +62,26 @@ export async function parseUploadedFile(file: Express.Multer.File): Promise<Pars
 
   if (!ALLOWED_EXTENSIONS.has(ext)) {
     throw new FileValidationError(
-      `Format non pris en charge (${ext || 'inconnu'}). Veuillez importer un fichier PDF, DOCX ou TXT.`,
+      `Format non pris en charge (${ext || 'inconnu'}). Veuillez importer un fichier PDF, DOCX, TXT, MD, CSV ou JSON.`,
     );
   }
 
-  if (ext === '.txt') {
+  if (TEXT_EXTENSIONS.has(ext)) {
     const raw = file.buffer.toString('utf-8').replace(/^\uFEFF/, '').trim();
     if (!raw) {
       throw new FileValidationError('Le fichier texte importé est vide.');
     }
+    const mimeByExt: Record<string, string> = {
+      '.txt': 'text/plain',
+      '.md': 'text/markdown',
+      '.csv': 'text/csv',
+      '.json': 'application/json',
+    };
     return {
       fileName: originalName,
       fileType: 'txt',
       extractedText: raw.slice(0, 60000),
-      mimeType: 'text/plain',
+      mimeType: mimeByExt[ext] || 'text/plain',
       sizeBytes: file.size || file.buffer.length,
     };
   }
@@ -99,8 +114,9 @@ export async function parseUploadedFile(file: Express.Multer.File): Promise<Pars
   if (file.buffer.length > MAX_PDF_BYTES) {
     throw new FileValidationError('Le fichier PDF dépasse la limite maximale de 10 Mo.');
   }
-  const header = file.buffer.subarray(0, 5).toString('ascii');
-  if (header !== '%PDF-') {
+  // Per PDF spec, %PDF- header may appear anywhere in the first 1024 bytes
+  const headerWindow = file.buffer.subarray(0, 1024).toString('latin1');
+  if (!headerWindow.includes('%PDF-')) {
     throw new FileValidationError(
       'Ce fichier ne semble pas être un PDF valide. Vérifiez son format et réessayez.',
     );

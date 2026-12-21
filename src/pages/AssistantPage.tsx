@@ -171,77 +171,108 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
     }
 
     setError('');
+
+    const hasSourceContent =
+      Boolean(primaryFile?.base64Pdf) ||
+      Boolean(primaryFile && primaryFile.fileType !== 'pdf' && primaryFile.extractedText.trim()) ||
+      Boolean(secondaryFile?.base64Pdf) ||
+      Boolean(secondaryFile && secondaryFile.fileType !== 'pdf' && secondaryFile.extractedText.trim()) ||
+      Boolean(rawNotes.trim());
+
+    if (primaryFile?.fileType === 'pdf' && !primaryFile.base64Pdf) {
+      const msg =
+        'Ce PDF provient d’une session précédente : veuillez le réimporter dans « Document A » pour l’analyser à nouveau.';
+      setError(msg);
+      showToast(msg, 'warning');
+      return;
+    }
+
+    if (action !== 'question' && !hasSourceContent) {
+      const msg = 'Importez d’abord un document (PDF, DOCX, TXT) ou collez du texte avant de lancer cette action.';
+      setError(msg);
+      showToast(msg, 'warning');
+      return;
+    }
+
     setSending(true);
+    const previousMessages = messages;
     const nextUserMsg = { role: 'user' as const, content: textToSend.trim(), actionType: action };
     setMessages((prev) => [...prev, nextUserMsg]);
     setQuestion('');
 
     try {
-      let sid = activeSessionId;
-      let currentMsgCount = messages.length;
       const docText = primaryFile?.extractedText || rawNotes.trim();
-
-      if (!sid) {
-        sid = await createAssistantSession({
-          ownerId: user.uid,
-          title: primaryFile?.fileName || textToSend.trim().slice(0, 60),
-          sourceFileName: primaryFile?.fileName || (rawNotes.trim() ? 'Notes saisies' : ''),
-          sourceFileType: primaryFile?.fileType || 'txt',
-          sourceTextExcerpt: docText.slice(0, 60000),
-          secondaryFileName: secondaryFile?.fileName || '',
-          secondaryTextExcerpt: secondaryFile?.extractedText?.slice(0, 40000) || '',
-        });
-        setActiveSessionId(sid);
-        currentMsgCount = 0;
-      }
-
       const res = await postAiJson<{ answer: string; provider?: string; model?: string }>('/api/ai/assistant', {
         language: locale,
         action,
-        question: textToSend.trim(),
-        documentText: primaryFile?.fileType === 'pdf' ? '' : docText,
-        documentName: primaryFile?.fileName || 'Document A',
+        question: textToSend.trim().slice(0, 6000),
+        documentText: primaryFile?.fileType === 'pdf' ? '' : docText.slice(0, 60000),
+        documentName: (primaryFile?.fileName || 'Document A').slice(0, 200),
         pdfBase64: primaryFile?.base64Pdf,
-        secondaryDocumentText: secondaryFile?.fileType === 'pdf' ? '' : secondaryFile?.extractedText || '',
-        secondaryDocumentName: secondaryFile?.fileName || 'Document B',
+        secondaryDocumentText:
+          secondaryFile?.fileType === 'pdf' ? '' : (secondaryFile?.extractedText || '').slice(0, 60000),
+        secondaryDocumentName: (secondaryFile?.fileName || 'Document B').slice(0, 200),
         secondaryPdfBase64: secondaryFile?.base64Pdf,
-        history: messages.slice(-6).map((m) => ({ role: m.role, content: m.content.slice(0, 1500) })),
+        history: previousMessages.slice(-6).map((m) => ({ role: m.role, content: m.content.slice(0, 1500) })),
       });
+
+      if (!res?.answer || !res.answer.trim()) {
+        throw new Error('Le service IA n’a renvoyé aucune réponse exploitable. Veuillez réessayer.');
+      }
 
       const nextAssistantMsg = { role: 'assistant' as const, content: res.answer, actionType: action };
       setMessages((prev) => [...prev, nextAssistantMsg]);
 
-      await addAssistantMessage({
-        sessionId: sid,
-        ownerId: user.uid,
-        role: 'user',
-        content: nextUserMsg.content,
-        actionType: action,
-        currentCount: currentMsgCount,
-      });
-      await addAssistantMessage({
-        sessionId: sid,
-        ownerId: user.uid,
-        role: 'assistant',
-        content: nextAssistantMsg.content,
-        actionType: action,
-        currentCount: currentMsgCount + 1,
-      });
-
-      await recordAiUsage();
-      await logActivity(user.uid, 'ai_generation', `Assistant IA : ${primaryFile?.fileName || 'Analyse'}`, 'assistant', '');
-      void logAIRequest({
-        ownerId: user.uid,
-        operationType: 'assistant',
-        provider: res.provider || 'gemini',
-        model: res.model || 'gemini-helium',
-        status: 'succeeded',
-        estimatedCostFcfa: 3,
-      });
-
-      const refreshed = await listAssistantSessions(user.uid);
-      setSessions(refreshed);
+      // Persist session & history non-blockingly so a transient Firestore error never discards the AI result
+      try {
+        let sid = activeSessionId;
+        let currentMsgCount = previousMessages.length;
+        if (!sid) {
+          sid = await createAssistantSession({
+            ownerId: user.uid,
+            title: primaryFile?.fileName || textToSend.trim().slice(0, 60),
+            sourceFileName: primaryFile?.fileName || (rawNotes.trim() ? 'Notes saisies' : ''),
+            sourceFileType: primaryFile?.fileType || 'txt',
+            sourceTextExcerpt: docText.slice(0, 60000),
+            secondaryFileName: secondaryFile?.fileName || '',
+            secondaryTextExcerpt: secondaryFile?.extractedText?.slice(0, 40000) || '',
+          });
+          setActiveSessionId(sid);
+          currentMsgCount = 0;
+        }
+        await addAssistantMessage({
+          sessionId: sid,
+          ownerId: user.uid,
+          role: 'user',
+          content: nextUserMsg.content,
+          actionType: action,
+          currentCount: currentMsgCount,
+        });
+        await addAssistantMessage({
+          sessionId: sid,
+          ownerId: user.uid,
+          role: 'assistant',
+          content: nextAssistantMsg.content,
+          actionType: action,
+          currentCount: currentMsgCount + 1,
+        });
+        await recordAiUsage();
+        await logActivity(user.uid, 'ai_generation', `Assistant IA : ${primaryFile?.fileName || 'Analyse'}`, 'assistant', '');
+        void logAIRequest({
+          ownerId: user.uid,
+          operationType: 'assistant',
+          provider: res.provider || 'gemini',
+          model: res.model || 'gemini-3.5-flash-lite',
+          status: 'succeeded',
+          estimatedCostFcfa: 3,
+        });
+        const refreshed = await listAssistantSessions(user.uid);
+        setSessions(refreshed);
+      } catch (persistErr) {
+        console.warn('Assistant history persistence warning:', persistErr);
+      }
     } catch (err) {
+      setMessages(previousMessages);
       const message = err instanceof Error ? err.message : 'Erreur lors de l’analyse documentaire.';
       setError(message);
       showToast(message, 'error');
@@ -288,7 +319,7 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
       <div>
         <h2 className="font-display text-2xl font-bold text-[#0A1128]">Assistant documentaire IA</h2>
         <p className="text-sm text-slate-600 mt-0.5">
-          Importez un fichier PDF, DOCX ou TXT. Les réponses s’appuient strictement sur le contenu fourni.
+          Importez un fichier PDF, DOCX, TXT, MD, CSV ou JSON. Les réponses s’appuient strictement sur le contenu fourni.
         </p>
       </div>
 
@@ -337,7 +368,7 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
                 </span>
                 <input
                   type="file"
-                  accept=".pdf,.docx,.txt"
+                  accept=".pdf,.docx,.txt,.md,.csv,.json"
                   disabled={uploadingA}
                   onChange={(e) => handleUpload(e, 'A')}
                   className="hidden"
@@ -389,7 +420,7 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
                 </span>
                 <input
                   type="file"
-                  accept=".pdf,.docx,.txt"
+                  accept=".pdf,.docx,.txt,.md,.csv,.json"
                   disabled={uploadingB}
                   onChange={(e) => handleUpload(e, 'B')}
                   className="hidden"

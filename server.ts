@@ -91,28 +91,40 @@ function handleApiError(res: Response, err: unknown, fallbackMessage: string): v
   const explicitStatus =
     err instanceof Error && 'statusCode' in err && typeof (err as { statusCode?: unknown }).statusCode === 'number'
       ? (err as { statusCode: number }).statusCode
-      : undefined;
+      : err instanceof Error && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+        ? (err as { status: number }).status
+        : undefined;
   console.error('DOCUMIND API error:', message);
   const lower = message.toLowerCase();
-  const status =
-    explicitStatus ??
-    (lower.includes('clé api') || lower.includes('api_key') || lower.includes('api key')
+  const isMissingKey = lower.includes('clé api') || lower.includes('api_key') || lower.includes('api key');
+  const isOverloaded =
+    explicitStatus === 503 ||
+    explicitStatus === 504 ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('timeout') ||
+    lower.includes('temporarily');
+  const status = isMissingKey
+    ? 503
+    : isOverloaded
       ? 503
-      : lower.includes('resource_exhausted') || lower.includes('429') || lower.includes('quota')
-        ? 429
-        : lower.includes('format non pris en charge') ||
-            lower.includes('vide') ||
-            lower.includes('invalide') ||
-            lower.includes('aucun texte lisible') ||
-            lower.includes('pdf valide') ||
-            lower.includes('impossible de lire ce fichier')
-          ? 400
-          : lower.includes('unavailable') || lower.includes('econnreset') || lower.includes('fetch failed')
-            ? 502
-            : 500);
-  const friendlyMessage =
-    status === 503
-      ? 'Le fournisseur IA n’est pas encore configuré côté serveur. Vérifiez la variable d’environnement requise.'
+      : explicitStatus ??
+        (lower.includes('resource_exhausted') || lower.includes('429') || lower.includes('quota')
+          ? 429
+          : lower.includes('format non pris en charge') ||
+              lower.includes('vide') ||
+              lower.includes('invalide') ||
+              lower.includes('aucun texte lisible') ||
+              lower.includes('pdf valide') ||
+              lower.includes('impossible de lire ce fichier')
+            ? 400
+            : lower.includes('unavailable') || lower.includes('econnreset') || lower.includes('fetch failed')
+              ? 502
+              : 500);
+  const friendlyMessage = isMissingKey
+    ? 'Le fournisseur IA n’est pas encore configuré côté serveur. Vérifiez la variable d’environnement requise.'
+    : isOverloaded
+      ? 'Le moteur IA est momentanément très sollicité. Veuillez réessayer dans quelques secondes.'
       : status === 429
         ? 'Le quota du fournisseur IA est temporairement atteint. Veuillez réessayer dans un instant.'
         : status === 502
@@ -579,7 +591,7 @@ const assistantSchema = z.object({
   documentText: z.string().max(60000).optional().default(''),
   documentName: z.string().max(200).optional().default('Document A'),
   pdfBase64: z.string().max(14_000_000).optional(),
-  secondaryDocumentText: z.string().max(40000).optional().default(''),
+  secondaryDocumentText: z.string().max(60000).optional().default(''),
   secondaryDocumentName: z.string().max(200).optional().default('Document B'),
   secondaryPdfBase64: z.string().max(14_000_000).optional(),
   history: z.array(z.object({
@@ -591,7 +603,9 @@ const assistantSchema = z.object({
 app.post('/api/ai/assistant', requireFirebaseAuth, aiRateLimiter, async (req: AuthenticatedRequest, res: Response) => {
   const parsed = assistantSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Requête invalide pour l’assistant documentaire.' });
+    const firstIssue = parsed.error.issues[0];
+    const detail = firstIssue ? ` (${firstIssue.path.join('.') || 'données'})` : '';
+    res.status(400).json({ error: `Requête invalide pour l’assistant documentaire${detail}.` });
     return;
   }
 
@@ -602,12 +616,20 @@ app.post('/api/ai/assistant', requireFirebaseAuth, aiRateLimiter, async (req: Au
     const multimodalParts: MultimodalInputPart[] = [];
     if (d.pdfBase64) {
       multimodalParts.push({
+        type: 'text',
+        text: `=== Document A (PDF) : ${d.documentName} ===`,
+      });
+      multimodalParts.push({
         type: 'document',
         mimeType: 'application/pdf',
         base64Data: d.pdfBase64,
       });
     }
     if (d.secondaryPdfBase64) {
+      multimodalParts.push({
+        type: 'text',
+        text: `=== Document B (PDF) : ${d.secondaryDocumentName} ===`,
+      });
       multimodalParts.push({
         type: 'document',
         mimeType: 'application/pdf',
@@ -622,7 +644,9 @@ app.post('/api/ai/assistant', requireFirebaseAuth, aiRateLimiter, async (req: Au
     const docsContext = [
       d.documentText ? `=== ${d.documentName} ===\n${d.documentText}` : '',
       d.secondaryDocumentText ? `=== ${d.secondaryDocumentName} ===\n${d.secondaryDocumentText}` : '',
-      !d.documentText && !d.pdfBase64 ? '[Aucun document joint : traite uniquement le texte présent dans la demande.]' : '',
+      !d.documentText && !d.pdfBase64 && !d.secondaryDocumentText && !d.secondaryPdfBase64
+        ? '[Aucun document joint : traite uniquement le texte présent dans la demande.]'
+        : '',
     ].filter(Boolean).join('\n\n');
 
     const prompt = [docsContext, historyText, `Demande utilisateur : ${d.question}`]
