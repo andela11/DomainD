@@ -1,0 +1,825 @@
+import {
+  AlertTriangle,
+  Download,
+  FileUp,
+  Loader2,
+  Plus,
+  Save,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import { useState, type ChangeEvent } from 'react';
+import { ExportPreviewModal } from '../components/ExportPreviewModal.tsx';
+import { useAuth } from '../contexts/AuthContext.tsx';
+import { useToast } from '../contexts/ToastContext.tsx';
+import { postAiJson, uploadAndExtractFile } from '../lib/apiClient.ts';
+import { exportAsDocx, exportAsPdf } from '../lib/exporters.ts';
+import { createDocument, logActivity, logAIRequest, logUploadedFile } from '../lib/firestoreService.ts';
+import type { CvFormData } from '../types/documind.ts';
+
+interface CvGeneratorPageProps {
+  onOpenEditor: (documentId: string) => void;
+}
+
+type CvTemplateId = 'moderne' | 'classique' | 'executif';
+
+interface CvAiResponse {
+  improvedSummary: string;
+  improvedExperiences: Array<{
+    role: string;
+    company: string;
+    period: string;
+    location: string;
+    description: string;
+  }>;
+  improvedSkills: string;
+  suggestions: string[];
+  missingInfo: string[];
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function buildCvHtml(data: CvFormData): string {
+  const sections: string[] = [];
+  sections.push(`<h1>${escapeHtml(data.fullName || 'Votre Nom Complet')}</h1>`);
+  if (data.headline) sections.push(`<p><strong>${escapeHtml(data.headline)}</strong></p>`);
+  const contactParts = [data.location, data.phone, data.email].filter(Boolean).map(escapeHtml);
+  if (contactParts.length > 0) sections.push(`<p>${contactParts.join(' · ')}</p>`);
+
+  if (data.summary.trim()) {
+    sections.push(`<h2>Profil professionnel</h2><p>${escapeHtml(data.summary)}</p>`);
+  }
+
+  const validExps = data.experiences.filter((e) => e.role.trim() || e.company.trim() || e.description.trim());
+  if (validExps.length > 0) {
+    sections.push(`<h2>Expériences professionnelles</h2>`);
+    for (const exp of validExps) {
+      const header = [exp.role, exp.company].filter(Boolean).map(escapeHtml).join(' — ');
+      const meta = [exp.period, exp.location].filter(Boolean).map(escapeHtml).join(' · ');
+      sections.push(`<h3>${header}</h3>`);
+      if (meta) sections.push(`<p><em>${meta}</em></p>`);
+      if (exp.description.trim()) {
+        const lines = exp.description.split('\n').map((l) => l.trim()).filter(Boolean);
+        if (lines.length > 1) {
+          sections.push(`<ul>${lines.map((l) => `<li>${escapeHtml(l.replace(/^[-•*]\s*/, ''))}</li>`).join('')}</ul>`);
+        } else {
+          sections.push(`<p>${escapeHtml(exp.description)}</p>`);
+        }
+      }
+    }
+  }
+
+  const validEdu = data.education.filter((e) => e.degree.trim() || e.institution.trim());
+  if (validEdu.length > 0) {
+    sections.push(`<h2>Formations</h2>`);
+    for (const ed of validEdu) {
+      const header = [ed.degree, ed.institution].filter(Boolean).map(escapeHtml).join(' — ');
+      sections.push(`<h3>${header}</h3>`);
+      if (ed.period) sections.push(`<p><em>${escapeHtml(ed.period)}</em></p>`);
+      if (ed.details) sections.push(`<p>${escapeHtml(ed.details)}</p>`);
+    }
+  }
+
+  if (data.skills.trim()) sections.push(`<h2>Compétences</h2><p>${escapeHtml(data.skills)}</p>`);
+  if (data.languages.trim()) sections.push(`<h2>Langues</h2><p>${escapeHtml(data.languages)}</p>`);
+  if (data.certifications.trim()) sections.push(`<h2>Certifications</h2><p>${escapeHtml(data.certifications)}</p>`);
+  if (data.projects.trim()) sections.push(`<h2>Projets et réalisations</h2><p>${escapeHtml(data.projects)}</p>`);
+
+  return sections.join('\n');
+}
+
+export function CvGeneratorPage({ onOpenEditor }: CvGeneratorPageProps) {
+  const { user, profile, locale, recordAiUsage } = useAuth();
+  const { showToast } = useToast();
+  const [template, setTemplate] = useState<CvTemplateId>('moderne');
+  const [mode, setMode] = useState<'generate' | 'adapt' | 'improve_imported'>('generate');
+  const [jobOffer, setJobOffer] = useState('');
+  const [importedCvText, setImportedCvText] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+  const [aiResult, setAiResult] = useState<CvAiResponse | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+
+  const [form, setForm] = useState<CvFormData>({
+    fullName: profile?.displayName || '',
+    headline: profile?.profession || '',
+    email: user?.email || '',
+    phone: profile?.phone || '',
+    location: profile?.city || '',
+    summary: '',
+    experiences: [{ role: '', company: '', period: '', location: '', description: '' }],
+    education: [{ degree: '', institution: profile?.institution || '', period: '', details: '' }],
+    skills: '',
+    languages: 'Français',
+    certifications: '',
+    projects: '',
+  });
+
+  const handleImportCvFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    setError('');
+    try {
+      const extracted = await uploadAndExtractFile(file);
+      if (user) {
+        void logUploadedFile({
+          ownerId: user.uid,
+          fileName: extracted.fileName,
+          fileType: extracted.fileType,
+          sizeBytes: extracted.sizeBytes,
+          purpose: 'cv_import',
+        });
+      }
+      setImportedCvText(extracted.extractedText);
+      setMode('improve_imported');
+      setSuccess(`Fichier « ${extracted.fileName} » importé. Lancez l’optimisation IA pour obtenir des suggestions fidèles.`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Erreur lors de l’importation.';
+      setError(message);
+      showToast(message, 'error');
+    } finally {
+      setUploading(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleOptimize = async () => {
+    if (profile && profile.aiUsedThisMonth >= profile.aiQuotaLimit) {
+      const msg = 'Votre quota mensuel de requêtes IA est atteint. Passez à une offre supérieure depuis la page Tarifs.';
+      setError(msg);
+      showToast(msg, 'warning');
+      if (user) {
+        void logAIRequest({
+          ownerId: user.uid,
+          operationType: 'cv',
+          provider: 'gemini',
+          model: 'gemini-helium',
+          status: 'quota_blocked',
+          estimatedCostFcfa: 0,
+          errorMessage: 'Quota mensuel atteint',
+        });
+      }
+      return;
+    }
+    setError('');
+    setSuccess('');
+    setGenerating(true);
+    try {
+      const res = await postAiJson<CvAiResponse & { provider?: string; model?: string }>('/api/ai/cv', {
+        language: locale,
+        mode,
+        jobOffer,
+        importedCvText,
+        cvData: form,
+      });
+      setAiResult(res);
+      await recordAiUsage();
+      if (user) {
+        await logActivity(user.uid, 'ai_generation', `Optimisation CV : ${form.fullName || 'Candidat'}`, 'cv', '');
+        void logAIRequest({
+          ownerId: user.uid,
+          operationType: 'cv',
+          provider: res.provider || 'gemini',
+          model: res.model || 'gemini-helium',
+          status: 'succeeded',
+          estimatedCostFcfa: 3,
+        });
+      }
+      setSuccess('Analyse terminée. Vérifiez les suggestions et informations manquantes ci-dessous avant d’appliquer.');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Erreur lors de l’analyse IA.';
+      setError(message);
+      showToast(message, 'error');
+      if (user) {
+        void logAIRequest({
+          ownerId: user.uid,
+          operationType: 'cv',
+          provider: 'gemini',
+          model: 'gemini-helium',
+          status: 'failed',
+          estimatedCostFcfa: 0,
+          errorMessage: message,
+        });
+      }
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const applyAiSuggestions = () => {
+    if (!aiResult) return;
+    setForm((prev) => ({
+      ...prev,
+      summary: aiResult.improvedSummary || prev.summary,
+      skills: aiResult.improvedSkills || prev.skills,
+      experiences:
+        aiResult.improvedExperiences && aiResult.improvedExperiences.length > 0
+          ? aiResult.improvedExperiences
+          : prev.experiences,
+    }));
+    setSuccess('Les reformulations validées ont été appliquées à l’aperçu de votre CV.');
+  };
+
+  const handleSaveAndOpen = async () => {
+    if (!user) return;
+    setSaving(true);
+    setError('');
+    try {
+      const html = buildCvHtml(form);
+      const id = await createDocument({
+        ownerId: user.uid,
+        title: `CV — ${form.fullName || 'Sans nom'}${form.headline ? ` (${form.headline})` : ''}`,
+        category: 'cv',
+        templateId: template,
+        language: locale,
+        status: 'draft',
+        contentHtml: html,
+        versionSummary: `Créé avec le modèle ${template}`,
+      });
+      onOpenEditor(id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Impossible d’enregistrer le CV.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="font-display text-2xl font-bold text-[#0A1128]">Générateur intelligent de CV</h2>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Aucune donnée inventée : si un élément manque, DOCUMIND AI vous demande de le compléter.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#0A1128] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap">
+            {uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileUp className="w-3.5 h-3.5" />}
+            Importer un CV
+            <input type="file" accept=".pdf,.docx,.txt" onChange={handleImportCvFile} className="hidden" />
+          </label>
+          <button
+            onClick={handleSaveAndOpen}
+            disabled={saving}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0A1128] hover:bg-[#111D3B] rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap"
+          >
+            {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+            Enregistrer &amp; éditer
+          </button>
+        </div>
+      </div>
+
+      {error && <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>}
+      {success && <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">{success}</div>}
+
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        {/* Left Form Column */}
+        <div className="xl:col-span-6 space-y-6">
+          {/* Personal Info */}
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <h3 className="font-display text-base font-bold text-[#0A1128]">01. Informations personnelles</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <input
+                type="text"
+                placeholder="Nom complet"
+                value={form.fullName}
+                onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+                className="px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+              />
+              <input
+                type="text"
+                placeholder="Titre professionnel visé"
+                value={form.headline}
+                onChange={(e) => setForm({ ...form, headline: e.target.value })}
+                className="px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+              />
+              <input
+                type="email"
+                placeholder="Adresse e-mail"
+                value={form.email}
+                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                className="px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+              />
+              <input
+                type="tel"
+                placeholder="Téléphone (+237...)"
+                value={form.phone}
+                onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                className="px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+              />
+              <input
+                type="text"
+                placeholder="Ville / Pays (ex. Douala, Cameroun)"
+                value={form.location}
+                onChange={(e) => setForm({ ...form, location: e.target.value })}
+                className="sm:col-span-2 px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+              />
+            </div>
+            <textarea
+              rows={3}
+              placeholder="Résumé ou profil professionnel actuel (facultatif — l’IA peut le rédiger à partir de vos faits ci-dessous)"
+              value={form.summary}
+              onChange={(e) => setForm({ ...form, summary: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+            />
+          </section>
+
+          {/* Experiences */}
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-[#0A1128]">02. Expériences professionnelles</h3>
+              <button
+                type="button"
+                onClick={() =>
+                  setForm({
+                    ...form,
+                    experiences: [...form.experiences, { role: '', company: '', period: '', location: '', description: '' }],
+                  })
+                }
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:underline cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Ajouter
+              </button>
+            </div>
+            {form.experiences.map((exp, idx) => (
+              <div key={idx} className="space-y-3 pb-4 border-b border-slate-100 last:border-b-0 last:pb-0">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    placeholder="Poste occupé"
+                    value={exp.role}
+                    onChange={(e) => {
+                      const next = [...form.experiences];
+                      next[idx] = { ...exp, role: e.target.value };
+                      setForm({ ...form, experiences: next });
+                    }}
+                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Entreprise / Organisation"
+                    value={exp.company}
+                    onChange={(e) => {
+                      const next = [...form.experiences];
+                      next[idx] = { ...exp, company: e.target.value };
+                      setForm({ ...form, experiences: next });
+                    }}
+                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Période (ex. 2023 – 2025)"
+                    value={exp.period}
+                    onChange={(e) => {
+                      const next = [...form.experiences];
+                      next[idx] = { ...exp, period: e.target.value };
+                      setForm({ ...form, experiences: next });
+                    }}
+                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      placeholder="Lieu"
+                      value={exp.location}
+                      onChange={(e) => {
+                        const next = [...form.experiences];
+                        next[idx] = { ...exp, location: e.target.value };
+                        setForm({ ...form, experiences: next });
+                      }}
+                      className="flex-1 px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                    {form.experiences.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setForm({ ...form, experiences: form.experiences.filter((_, i) => i !== idx) })}
+                        className="p-2 text-slate-400 hover:text-red-600 cursor-pointer"
+                        aria-label="Supprimer cette expérience"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <textarea
+                  rows={3}
+                  placeholder="Missions et résultats réels accomplis"
+                  value={exp.description}
+                  onChange={(e) => {
+                    const next = [...form.experiences];
+                    next[idx] = { ...exp, description: e.target.value };
+                    setForm({ ...form, experiences: next });
+                  }}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+            ))}
+          </section>
+
+          {/* Education */}
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-[#0A1128]">03. Formations</h3>
+              <button
+                type="button"
+                onClick={() =>
+                  setForm({
+                    ...form,
+                    education: [...form.education, { degree: '', institution: '', period: '', details: '' }],
+                  })
+                }
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:underline cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Ajouter
+              </button>
+            </div>
+            {form.education.map((ed, idx) => (
+              <div key={idx} className="space-y-3 pb-4 border-b border-slate-100 last:border-b-0 last:pb-0">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    placeholder="Diplôme (ex. Master Informatique)"
+                    value={ed.degree}
+                    onChange={(e) => {
+                      const next = [...form.education];
+                      next[idx] = { ...ed, degree: e.target.value };
+                      setForm({ ...form, education: next });
+                    }}
+                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Université / École"
+                    value={ed.institution}
+                    onChange={(e) => {
+                      const next = [...form.education];
+                      next[idx] = { ...ed, institution: e.target.value };
+                      setForm({ ...form, education: next });
+                    }}
+                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Années"
+                    value={ed.period}
+                    onChange={(e) => {
+                      const next = [...form.education];
+                      next[idx] = { ...ed, period: e.target.value };
+                      setForm({ ...form, education: next });
+                    }}
+                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      placeholder="Spécialité / mention"
+                      value={ed.details}
+                      onChange={(e) => {
+                        const next = [...form.education];
+                        next[idx] = { ...ed, details: e.target.value };
+                        setForm({ ...form, education: next });
+                      }}
+                      className="flex-1 px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                    {form.education.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setForm({ ...form, education: form.education.filter((_, i) => i !== idx) })}
+                        className="p-2 text-slate-400 hover:text-red-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </section>
+
+          {/* Skills / Languages / Certifications / Projects */}
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <h3 className="font-display text-base font-bold text-[#0A1128]">04. Compétences, langues et réalisations</h3>
+            <textarea
+              rows={2}
+              placeholder="Compétences techniques et transversales (séparées par des virgules)"
+              value={form.skills}
+              onChange={(e) => setForm({ ...form, skills: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+            <input
+              type="text"
+              placeholder="Langues parlées et niveaux (ex. Français natif, Anglais courant)"
+              value={form.languages}
+              onChange={(e) => setForm({ ...form, languages: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+            <input
+              type="text"
+              placeholder="Certifications obtenues (facultatif)"
+              value={form.certifications}
+              onChange={(e) => setForm({ ...form, certifications: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+            <textarea
+              rows={2}
+              placeholder="Projets et réalisations notables (facultatif)"
+              value={form.projects}
+              onChange={(e) => setForm({ ...form, projects: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+          </section>
+
+          {/* AI Optimization Controls */}
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <h3 className="font-display text-base font-bold text-[#0A1128]">05. Assistance IA &amp; adaptation</h3>
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  { id: 'generate', label: 'Optimiser & corriger' },
+                  { id: 'adapt', label: 'Adapter à une offre' },
+                  { id: 'improve_imported', label: 'Améliorer CV importé' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setMode(m.id)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                    mode === m.id
+                      ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            {mode === 'adapt' && (
+              <textarea
+                rows={4}
+                placeholder="Collez ici l’offre d’emploi cible pour adapter la mise en valeur de votre CV…"
+                value={jobOffer}
+                onChange={(e) => setJobOffer(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            )}
+
+            {mode === 'improve_imported' && (
+              <textarea
+                rows={4}
+                placeholder="Texte extrait du CV importé (ou importez un fichier PDF/DOCX/TXT en haut)…"
+                value={importedCvText}
+                onChange={(e) => setImportedCvText(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            )}
+
+            <button
+              type="button"
+              onClick={handleOptimize}
+              disabled={generating}
+              className="w-full py-2.5 px-4 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold rounded-lg flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+            >
+              {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+              Optimiser mon CV avec l’IA
+            </button>
+          </section>
+        </div>
+
+        {/* Right Preview & AI Suggestions Column */}
+        <div className="xl:col-span-6 space-y-6 xl:sticky xl:top-24">
+          {aiResult && (
+            <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <h3 className="font-display text-base font-bold text-[#0A1128]">Propositions de l’IA</h3>
+                <button
+                  onClick={applyAiSuggestions}
+                  className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0A1128] hover:bg-[#111D3B] rounded-lg cursor-pointer"
+                >
+                  Appliquer à l’aperçu
+                </button>
+              </div>
+              <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-3 leading-relaxed">
+                {aiResult.improvedSummary}
+              </p>
+
+              {aiResult.missingInfo.length > 0 && (
+                <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200">
+                  <p className="text-xs font-semibold text-amber-900 flex items-center gap-1.5 mb-2">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    Informations manquantes à compléter par vos soins
+                  </p>
+                  <ul className="space-y-1 text-xs text-amber-800">
+                    {aiResult.missingInfo.map((info, i) => (
+                      <li key={i}>— {info}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {aiResult.suggestions.length > 0 && (
+                <div>
+                  <p className="text-xs font-semibold text-[#0A1128] mb-1.5">Conseils d’amélioration</p>
+                  <ul className="space-y-1 text-xs text-slate-600">
+                    {aiResult.suggestions.map((tip, i) => (
+                      <li key={i}>• {tip}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Template selector + export bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+              {(
+                [
+                  { id: 'moderne', label: 'Moderne' },
+                  { id: 'classique', label: 'Classique' },
+                  { id: 'executif', label: 'Exécutif' },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => setTemplate(t.id)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                    template === t.id ? 'bg-white text-[#0A1128] shadow-sm' : 'text-slate-600 hover:text-[#0A1128]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPreviewOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#2563EB] hover:bg-blue-700 rounded-lg cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" /> Aperçu &amp; export
+              </button>
+              <button
+                type="button"
+                onClick={() => exportAsPdf(`CV-${form.fullName || 'documind'}`, buildCvHtml(form))}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                PDF
+              </button>
+              <button
+                type="button"
+                onClick={() => void exportAsDocx(`CV-${form.fullName || 'documind'}`, buildCvHtml(form))}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" /> Word
+              </button>
+            </div>
+          </div>
+
+          {/* Live CV Preview Sheet */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
+            <div
+              className={`p-8 ${
+                template === 'executif'
+                  ? 'bg-[#0A1128] text-white'
+                  : template === 'moderne'
+                    ? 'border-b-4 border-[#2563EB] bg-white text-[#0A1128]'
+                    : 'border-b border-slate-300 bg-white text-center text-[#0A1128]'
+              }`}
+            >
+              <h3 className="font-display text-2xl font-bold">{form.fullName || 'Votre nom complet'}</h3>
+              {form.headline && (
+                <p className={`text-sm mt-1 ${template === 'executif' ? 'text-blue-300' : 'text-[#2563EB] font-medium'}`}>
+                  {form.headline}
+                </p>
+              )}
+              <p className={`text-xs mt-2 ${template === 'executif' ? 'text-slate-300' : 'text-slate-500'}`}>
+                {[form.location, form.phone, form.email].filter(Boolean).join(' · ') || 'Ville · Téléphone · E-mail'}
+              </p>
+            </div>
+
+            <div className="p-8 space-y-6 text-sm text-slate-700">
+              {form.summary && (
+                <div>
+                  <h4 className="text-xs font-bold text-[#0A1128] border-b border-slate-200 pb-1 mb-2">
+                    Profil professionnel
+                  </h4>
+                  <p className="leading-relaxed">{form.summary}</p>
+                </div>
+              )}
+
+              {form.experiences.some((e) => e.role || e.company) && (
+                <div>
+                  <h4 className="text-xs font-bold text-[#0A1128] border-b border-slate-200 pb-1 mb-3">
+                    Expériences professionnelles
+                  </h4>
+                  <div className="space-y-3">
+                    {form.experiences
+                      .filter((e) => e.role || e.company)
+                      .map((exp, idx) => (
+                        <div key={idx}>
+                          <div className="flex flex-wrap justify-between gap-2">
+                            <p className="font-semibold text-[#0A1128]">{exp.role || 'Poste'}</p>
+                            <span className="text-xs text-slate-500 tabular-nums">{exp.period}</span>
+                          </div>
+                          <p className="text-xs text-slate-500 mb-1">
+                            {[exp.company, exp.location].filter(Boolean).join(' · ')}
+                          </p>
+                          {exp.description && <p className="text-xs leading-relaxed whitespace-pre-line">{exp.description}</p>}
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              {form.education.some((e) => e.degree || e.institution) && (
+                <div>
+                  <h4 className="text-xs font-bold text-[#0A1128] border-b border-slate-200 pb-1 mb-3">
+                    Formations
+                  </h4>
+                  <div className="space-y-2.5">
+                    {form.education
+                      .filter((e) => e.degree || e.institution)
+                      .map((ed, idx) => (
+                        <div key={idx}>
+                          <div className="flex justify-between gap-2">
+                            <p className="font-semibold text-[#0A1128]">{ed.degree || 'Diplôme'}</p>
+                            <span className="text-xs text-slate-500 tabular-nums">{ed.period}</span>
+                          </div>
+                          <p className="text-xs text-slate-500">
+                            {[ed.institution, ed.details].filter(Boolean).join(' · ')}
+                          </p>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              {(form.skills || form.languages) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                  {form.skills && (
+                    <div>
+                      <h4 className="text-xs font-bold text-[#0A1128] border-b border-slate-200 pb-1 mb-1.5">
+                        Compétences
+                      </h4>
+                      <p className="text-xs leading-relaxed">{form.skills}</p>
+                    </div>
+                  )}
+                  {form.languages && (
+                    <div>
+                      <h4 className="text-xs font-bold text-[#0A1128] border-b border-slate-200 pb-1 mb-1.5">
+                        Langues
+                      </h4>
+                      <p className="text-xs leading-relaxed">{form.languages}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {form.certifications && (
+                <div>
+                  <h4 className="text-xs font-bold text-[#0A1128] border-b border-slate-200 pb-1 mb-1.5">
+                    Certifications
+                  </h4>
+                  <p className="text-xs leading-relaxed">{form.certifications}</p>
+                </div>
+              )}
+
+              {form.projects && (
+                <div>
+                  <h4 className="text-xs font-bold text-[#0A1128] border-b border-slate-200 pb-1 mb-1.5">
+                    Projets et réalisations
+                  </h4>
+                  <p className="text-xs leading-relaxed">{form.projects}</p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+      <ExportPreviewModal
+        open={previewOpen}
+        onClose={() => setPreviewOpen(false)}
+        title={`CV — ${form.fullName || 'Candidat'}`}
+        html={buildCvHtml(form)}
+        onExported={(format) => {
+          if (user) {
+            void logActivity(user.uid, 'export', `Export ${format.toUpperCase()} : CV ${form.fullName || ''}`, 'cv', '');
+          }
+        }}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,6 @@
+{
+  "name": "DOCUMIND AI",
+  "description": "Vos documents, plus intelligents. Plateforme SaaS de création, d'édition, d'analyse et de gestion de documents assistée par intelligence artificielle pour le Cameroun et l'Afrique francophone.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

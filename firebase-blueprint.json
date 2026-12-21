@@ -1,0 +1,198 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil privé d'un utilisateur DOCUMIND AI avec abonnement, rôle, suspension et quotas.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["user", "manager", "admin"] },
+        "plan": { "type": "string", "enum": ["free", "personal", "pro", "business", "student", "enterprise"] },
+        "preferredLocale": { "type": "string", "enum": ["fr", "en"] },
+        "profession": { "type": "string", "maxLength": 120 },
+        "institution": { "type": "string", "maxLength": 160 },
+        "city": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "suspended": { "type": "boolean" },
+        "accountDeletionRequested": { "type": "boolean" },
+        "planExpiresAt": { "type": "string", "format": "date-time" },
+        "aiUsedThisMonth": { "type": "integer" },
+        "aiQuotaLimit": { "type": "integer" },
+        "docQuotaLimit": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "plan", "preferredLocale", "aiUsedThisMonth", "aiQuotaLimit", "docQuotaLimit", "createdAt", "updatedAt"]
+    },
+    "Plan": {
+      "title": "Plan",
+      "description": "Offre tarifaire DOCUMIND AI modifiable depuis l'administration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["free", "personal", "pro", "business"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "audience": { "type": "string", "maxLength": 160 },
+        "priceMonthlyFcfa": { "type": "integer" },
+        "priceAnnualFcfa": { "type": "integer" },
+        "aiQuotaLimit": { "type": "integer" },
+        "docQuotaLimit": { "type": "integer" },
+        "features": { "type": "array" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "audience", "priceMonthlyFcfa", "priceAnnualFcfa", "aiQuotaLimit", "docQuotaLimit", "features", "active", "updatedAt"]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Abonnement actif ou historique d'un utilisateur.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "planId": { "type": "string", "enum": ["free", "personal", "pro", "business"] },
+        "status": { "type": "string", "enum": ["active", "pending", "expired", "cancelled"] },
+        "billingCycle": { "type": "string", "enum": ["monthly", "annual"] },
+        "autoRenew": { "type": "boolean" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "planId", "status", "billingCycle", "autoRenew", "startedAt", "updatedAt"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Transaction de paiement Cameroun (MTN MoMo, Orange Money, Carte).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "txRef": { "type": "string", "minLength": 4, "maxLength": 120 },
+        "provider": { "type": "string", "maxLength": 60 },
+        "method": { "type": "string", "enum": ["mtn_momo", "orange_money", "card"] },
+        "planId": { "type": "string", "enum": ["personal", "pro", "business"] },
+        "billingCycle": { "type": "string", "enum": ["monthly", "annual"] },
+        "amountFcfa": { "type": "integer" },
+        "currency": { "type": "string", "enum": ["XAF"] },
+        "status": { "type": "string", "enum": ["pending", "succeeded", "failed", "refunded", "expired"] },
+        "phone": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "userEmail", "txRef", "provider", "method", "planId", "billingCycle", "amountFcfa", "currency", "status", "phone", "createdAt", "updatedAt"]
+    },
+    "DocumentTemplate": {
+      "title": "DocumentTemplate",
+      "description": "Modèle réutilisable administrable pour CV, lettres et documents académiques.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["cv", "cover_letter", "academic", "professional", "note"] },
+        "description": { "type": "string", "maxLength": 300 },
+        "tier": { "type": "string", "enum": ["free", "personal", "pro", "business"] },
+        "contentHtml": { "type": "string", "maxLength": 80000 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "description", "tier", "contentHtml", "active", "createdAt", "updatedAt"]
+    },
+    "AIRequest": {
+      "title": "AIRequest",
+      "description": "Journal de consommation et suivi des appels IA par utilisateur.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "operationType": { "type": "string", "enum": ["cv", "cover_letter", "academic", "assistant", "editor_action"] },
+        "provider": { "type": "string", "maxLength": 40 },
+        "model": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["succeeded", "failed", "quota_blocked"] },
+        "estimatedCostFcfa": { "type": "number" },
+        "errorMessage": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "operationType", "provider", "model", "status", "estimatedCostFcfa", "errorMessage", "createdAt"]
+    },
+    "UploadedFile": {
+      "title": "UploadedFile",
+      "description": "Métadonnées des fichiers importés (PDF, DOCX, TXT).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "fileType": { "type": "string", "enum": ["pdf", "docx", "txt"] },
+        "sizeBytes": { "type": "integer" },
+        "purpose": { "type": "string", "enum": ["assistant", "cv_import", "comparison"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "fileName", "fileType", "sizeBytes", "purpose", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Journal d'audit des actions sensibles et administratives.",
+      "type": "object",
+      "properties": {
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "targetType": { "type": "string", "maxLength": 60 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorId", "actorEmail", "action", "targetType", "targetId", "details", "createdAt"]
+    },
+    "Folder": {
+      "title": "Folder",
+      "description": "Dossier personnel de classement des documents.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "name": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "color": { "type": "string", "enum": ["navy", "blue", "violet", "slate", "emerald"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "color", "createdAt", "updatedAt"]
+    },
+    "DocumentRecord": {
+      "title": "DocumentRecord",
+      "description": "Document créé ou édité dans DOCUMIND AI.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "folderId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "enum": ["cv", "cover_letter", "academic", "professional", "note"] },
+        "templateId": { "type": "string", "maxLength": 60 },
+        "language": { "type": "string", "enum": ["fr", "en"] },
+        "status": { "type": "string", "enum": ["draft", "final", "archived"] },
+        "contentHtml": { "type": "string", "maxLength": 180000 },
+        "plainText": { "type": "string", "maxLength": 100000 },
+        "wordCount": { "type": "integer" },
+        "versionCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "folderId", "title", "category", "templateId", "language", "status", "contentHtml", "plainText", "wordCount", "versionCount", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Profils utilisateurs privés." },
+    "/plans/{planId}": { "schema": { "$ref": "#/entities/Plan" }, "description": "Offres commerciales éditables par l'admin." },
+    "/subscriptions/{subscriptionId}": { "schema": { "$ref": "#/entities/Subscription" }, "description": "Suivi des abonnements et dates d'expiration." },
+    "/payments/{paymentId}": { "schema": { "$ref": "#/entities/Payment" }, "description": "Transactions de paiement Cameroun." },
+    "/documentTemplates/{templateId}": { "schema": { "$ref": "#/entities/DocumentTemplate" }, "description": "Modèles documentaires administrables." },
+    "/aiRequests/{requestId}": { "schema": { "$ref": "#/entities/AIRequest" }, "description": "Journal de consommation IA." },
+    "/uploadedFiles/{fileId}": { "schema": { "$ref": "#/entities/UploadedFile" }, "description": "Métadonnées des fichiers importés." },
+    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Journal d'audit sécurisé." },
+    "/folders/{folderId}": { "schema": { "$ref": "#/entities/Folder" }, "description": "Dossiers personnels." },
+    "/documents/{documentId}": { "schema": { "$ref": "#/entities/DocumentRecord" }, "description": "Documents utilisateurs." },
+    "/documents/{documentId}/versions/{versionId}": { "schema": "DocumentVersion", "description": "Historique des versions." },
+    "/assistantSessions/{sessionId}": { "schema": "AssistantSession", "description": "Sessions assistant IA." },
+    "/assistantSessions/{sessionId}/messages/{messageId}": { "schema": "AssistantMessage", "description": "Messages assistant IA." },
+    "/activities/{activityId}": { "schema": "ActivityLog", "description": "Activités utilisateur." },
+    "/subscriptionRequests/{requestId}": { "schema": "SubscriptionRequest", "description": "Demandes de changement d'offre." }
+  }
+}

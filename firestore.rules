@@ -1,0 +1,542 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net — default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwnerUid(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'andelacyrille11@gmail.com';
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() >= 3 && val.size() <= 200 && val.matches('^[^@ ]+@[^@ ]+[.][^@ ]+$');
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isValidOptionalTimestamp(data, field) {
+      return !(field in data) || data[field] is timestamp;
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'role', 'plan', 'preferredLocale',
+          'aiUsedThisMonth', 'aiQuotaLimit', 'docQuotaLimit', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'role', 'plan', 'preferredLocale',
+          'profession', 'institution', 'city', 'phone',
+          'suspended', 'accountDeletionRequested', 'planExpiresAt',
+          'aiUsedThisMonth', 'aiQuotaLimit', 'docQuotaLimit', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isValidEmail(data.email) &&
+        isValidString(data.displayName, 1, 120) &&
+        data.role in ['user', 'manager', 'admin'] &&
+        data.plan in ['free', 'personal', 'pro', 'business', 'student', 'enterprise'] &&
+        data.preferredLocale in ['fr', 'en'] &&
+        isValidOptionalString(data, 'profession', 120) &&
+        isValidOptionalString(data, 'institution', 160) &&
+        isValidOptionalString(data, 'city', 100) &&
+        isValidOptionalString(data, 'phone', 40) &&
+        isValidOptionalBool(data, 'suspended') &&
+        isValidOptionalBool(data, 'accountDeletionRequested') &&
+        isValidOptionalTimestamp(data, 'planExpiresAt') &&
+        data.aiUsedThisMonth is int && data.aiUsedThisMonth >= 0 && data.aiUsedThisMonth <= 1000000 &&
+        data.aiQuotaLimit is int && data.aiQuotaLimit >= 0 && data.aiQuotaLimit <= 1000000 &&
+        data.docQuotaLimit is int && data.docQuotaLimit >= 0 && data.docQuotaLimit <= 1000000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlan(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'audience', 'priceMonthlyFcfa', 'priceAnnualFcfa',
+          'aiQuotaLimit', 'docQuotaLimit', 'features', 'active', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'audience', 'priceMonthlyFcfa', 'priceAnnualFcfa',
+          'aiQuotaLimit', 'docQuotaLimit', 'features', 'active', 'updatedAt'
+        ]) &&
+        data.id in ['free', 'personal', 'pro', 'business'] &&
+        isValidString(data.name, 1, 80) &&
+        isValidString(data.audience, 0, 160) &&
+        data.priceMonthlyFcfa is int && data.priceMonthlyFcfa >= 0 && data.priceMonthlyFcfa <= 10000000 &&
+        data.priceAnnualFcfa is int && data.priceAnnualFcfa >= 0 && data.priceAnnualFcfa <= 100000000 &&
+        data.aiQuotaLimit is int && data.aiQuotaLimit >= 0 && data.aiQuotaLimit <= 1000000 &&
+        data.docQuotaLimit is int && data.docQuotaLimit >= 0 && data.docQuotaLimit <= 1000000 &&
+        data.features is list && data.features.size() <= 15 &&
+        (data.features.size() == 0 || data.features[0] is string) &&
+        data.active is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSubscription(data) {
+      return data.keys().hasAll([
+          'ownerId', 'planId', 'status', 'billingCycle', 'autoRenew', 'startedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'planId', 'status', 'billingCycle', 'autoRenew', 'startedAt', 'expiresAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.planId in ['free', 'personal', 'pro', 'business'] &&
+        data.status in ['active', 'pending', 'expired', 'cancelled'] &&
+        data.billingCycle in ['monthly', 'annual'] &&
+        data.autoRenew is bool &&
+        data.startedAt is timestamp &&
+        isValidOptionalTimestamp(data, 'expiresAt') &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll([
+          'ownerId', 'userEmail', 'txRef', 'provider', 'method', 'planId',
+          'billingCycle', 'amountFcfa', 'currency', 'status', 'phone', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'userEmail', 'txRef', 'provider', 'method', 'planId',
+          'billingCycle', 'amountFcfa', 'currency', 'status', 'phone', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        isValidEmail(data.userEmail) &&
+        isValidString(data.txRef, 4, 120) &&
+        isValidString(data.provider, 1, 60) &&
+        data.method in ['mtn_momo', 'orange_money', 'card'] &&
+        data.planId in ['personal', 'pro', 'business'] &&
+        data.billingCycle in ['monthly', 'annual'] &&
+        data.amountFcfa is int && data.amountFcfa >= 0 && data.amountFcfa <= 100000000 &&
+        data.currency == 'XAF' &&
+        data.status in ['pending', 'succeeded', 'failed', 'refunded', 'expired'] &&
+        isValidString(data.phone, 0, 40) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentTemplate(data) {
+      return data.keys().hasAll([
+          'title', 'category', 'description', 'tier', 'contentHtml', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'category', 'description', 'tier', 'contentHtml', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidString(data.title, 1, 120) &&
+        data.category in ['cv', 'cover_letter', 'academic', 'professional', 'note'] &&
+        isValidString(data.description, 0, 300) &&
+        data.tier in ['free', 'personal', 'pro', 'business'] &&
+        data.contentHtml is string && data.contentHtml.size() <= 80000 &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAIRequest(data) {
+      return data.keys().hasAll([
+          'ownerId', 'operationType', 'provider', 'model', 'status',
+          'estimatedCostFcfa', 'errorMessage', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'operationType', 'provider', 'model', 'status',
+          'estimatedCostFcfa', 'errorMessage', 'createdAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.operationType in ['cv', 'cover_letter', 'academic', 'assistant', 'editor_action'] &&
+        isValidString(data.provider, 1, 40) &&
+        isValidString(data.model, 1, 80) &&
+        data.status in ['succeeded', 'failed', 'quota_blocked'] &&
+        data.estimatedCostFcfa is number && data.estimatedCostFcfa >= 0 && data.estimatedCostFcfa <= 100000 &&
+        data.errorMessage is string && data.errorMessage.size() <= 300 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUploadedFile(data) {
+      return data.keys().hasAll(['ownerId', 'fileName', 'fileType', 'sizeBytes', 'purpose', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'fileName', 'fileType', 'sizeBytes', 'purpose', 'createdAt']) &&
+        isValidId(data.ownerId) &&
+        isValidString(data.fileName, 1, 200) &&
+        data.fileType in ['pdf', 'docx', 'txt'] &&
+        data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 20000000 &&
+        data.purpose in ['assistant', 'cv_import', 'comparison'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'actorId', 'actorEmail', 'action', 'targetType', 'targetId', 'details', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'actorId', 'actorEmail', 'action', 'targetType', 'targetId', 'details', 'createdAt'
+        ]) &&
+        isValidId(data.actorId) &&
+        isValidString(data.actorEmail, 0, 200) &&
+        isValidString(data.action, 1, 120) &&
+        isValidString(data.targetType, 1, 60) &&
+        isValidString(data.targetId, 0, 128) &&
+        isValidString(data.details, 0, 400) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFolder(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'color', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'name', 'description', 'color', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        isValidString(data.name, 1, 80) &&
+        isValidOptionalString(data, 'description', 240) &&
+        data.color in ['navy', 'blue', 'violet', 'slate', 'emerald'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentRecord(data) {
+      return data.keys().hasAll([
+          'ownerId', 'folderId', 'title', 'category', 'templateId',
+          'language', 'status', 'contentHtml', 'plainText',
+          'wordCount', 'versionCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'folderId', 'title', 'category', 'templateId',
+          'language', 'status', 'contentHtml', 'plainText',
+          'wordCount', 'versionCount', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.folderId is string && data.folderId.size() <= 128 &&
+        isValidString(data.title, 1, 200) &&
+        data.category in ['cv', 'cover_letter', 'academic', 'professional', 'note'] &&
+        isValidString(data.templateId, 1, 60) &&
+        data.language in ['fr', 'en'] &&
+        data.status in ['draft', 'final', 'archived'] &&
+        data.contentHtml is string && data.contentHtml.size() <= 180000 &&
+        data.plainText is string && data.plainText.size() <= 100000 &&
+        data.wordCount is int && data.wordCount >= 0 && data.wordCount <= 500000 &&
+        data.versionCount is int && data.versionCount >= 1 && data.versionCount <= 10000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentVersion(data) {
+      return data.keys().hasAll([
+          'documentId', 'ownerId', 'versionNumber', 'title', 'summary', 'contentHtml', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'documentId', 'ownerId', 'versionNumber', 'title', 'summary', 'contentHtml', 'createdAt'
+        ]) &&
+        isValidId(data.documentId) &&
+        isValidId(data.ownerId) &&
+        data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 10000 &&
+        isValidString(data.title, 1, 200) &&
+        data.summary is string && data.summary.size() <= 240 &&
+        data.contentHtml is string && data.contentHtml.size() <= 180000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAssistantSession(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'sourceFileName', 'sourceFileType', 'sourceTextExcerpt',
+          'secondaryFileName', 'secondaryTextExcerpt', 'messageCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'title', 'sourceFileName', 'sourceFileType', 'sourceTextExcerpt',
+          'secondaryFileName', 'secondaryTextExcerpt', 'messageCount', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        isValidString(data.title, 1, 160) &&
+        data.sourceFileName is string && data.sourceFileName.size() <= 200 &&
+        data.sourceFileType is string && data.sourceFileType.size() <= 40 &&
+        data.sourceTextExcerpt is string && data.sourceTextExcerpt.size() <= 60000 &&
+        data.secondaryFileName is string && data.secondaryFileName.size() <= 200 &&
+        data.secondaryTextExcerpt is string && data.secondaryTextExcerpt.size() <= 40000 &&
+        data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAssistantMessage(data) {
+      return data.keys().hasAll([
+          'sessionId', 'ownerId', 'role', 'content', 'actionType', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sessionId', 'ownerId', 'role', 'content', 'actionType', 'createdAt'
+        ]) &&
+        isValidId(data.sessionId) &&
+        isValidId(data.ownerId) &&
+        data.role in ['user', 'assistant'] &&
+        isValidString(data.content, 1, 30000) &&
+        data.actionType is string && data.actionType.size() <= 60 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['ownerId', 'type', 'title', 'category', 'documentId', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'type', 'title', 'category', 'documentId', 'createdAt']) &&
+        isValidId(data.ownerId) &&
+        data.type in ['document_created', 'document_updated', 'ai_generation', 'folder_created', 'export', 'plan_request'] &&
+        isValidString(data.title, 1, 200) &&
+        data.category is string && data.category.size() <= 60 &&
+        data.documentId is string && data.documentId.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSubscriptionRequest(data) {
+      return data.keys().hasAll([
+          'ownerId', 'userEmail', 'requestedPlan', 'billingCycle',
+          'paymentPreference', 'phone', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'userEmail', 'requestedPlan', 'billingCycle',
+          'paymentPreference', 'phone', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        isValidEmail(data.userEmail) &&
+        data.requestedPlan in ['personal', 'pro', 'business', 'student', 'enterprise'] &&
+        data.billingCycle in ['monthly', 'annual'] &&
+        data.paymentPreference in ['orange_money', 'mtn_momo', 'card'] &&
+        isValidString(data.phone, 0, 40) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. User Profiles
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwnerUid(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        userId == request.auth.uid &&
+        incoming().role == 'user' &&
+        incoming().plan == 'free' &&
+        incoming().aiUsedThisMonth == 0 &&
+        incoming().aiQuotaLimit == 25 &&
+        incoming().docQuotaLimit == 20 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isOwnerUid(userId) &&
+            incoming().role == existing().role &&
+            incoming().plan == existing().plan &&
+            incoming().aiUsedThisMonth == existing().aiUsedThisMonth &&
+            incoming().aiQuotaLimit == existing().aiQuotaLimit &&
+            incoming().docQuotaLimit == existing().docQuotaLimit &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'preferredLocale', 'profession', 'institution', 'city', 'phone', 'accountDeletionRequested', 'updatedAt'
+            ])) ||
+          (isOwnerUid(userId) &&
+            incoming().role == existing().role &&
+            incoming().plan == existing().plan &&
+            incoming().aiUsedThisMonth == existing().aiUsedThisMonth + 1 &&
+            incoming().aiUsedThisMonth <= existing().aiQuotaLimit &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['aiUsedThisMonth', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin() || isOwnerUid(userId);
+    }
+
+    // 2. Plans (Public read for pricing page, admin-only write)
+    match /plans/{planId} {
+      allow get: if isValidId(planId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(planId) && isValidPlan(incoming()) && incoming().id == planId && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // 3. Subscriptions
+    match /subscriptions/{subscriptionId} {
+      allow get: if isSignedIn() && isValidId(subscriptionId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isAdmin() && isValidId(subscriptionId) && isValidSubscription(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(subscriptionId) && isValidSubscription(incoming()) && incoming().ownerId == existing().ownerId && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // 4. Payments (Users can only create pending transactions; only admin/verified backend changes status)
+    match /payments/{paymentId} {
+      allow get: if isSignedIn() && isValidId(paymentId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() &&
+        isValidId(paymentId) &&
+        isValidPayment(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(paymentId) &&
+        isValidPayment(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // 5. Document Templates
+    match /documentTemplates/{templateId} {
+      allow get: if isSignedIn() && isValidId(templateId);
+      allow list: if isSignedIn() && (existing().active == true || isAdmin());
+      allow create: if isAdmin() && isValidId(templateId) && isValidDocumentTemplate(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(templateId) && isValidDocumentTemplate(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // 6. AI Requests consumption logs
+    match /aiRequests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() &&
+        isValidId(requestId) &&
+        isValidAIRequest(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // 7. Uploaded Files metadata
+    match /uploadedFiles/{fileId} {
+      allow get: if isSignedIn() && isValidId(fileId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() &&
+        isValidId(fileId) &&
+        isValidUploadedFile(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(fileId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 8. Audit Logs
+    match /auditLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming()) &&
+        incoming().actorId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // 9. Folders
+    match /folders/{folderId} {
+      allow get: if isSignedIn() && isValidId(folderId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(folderId) && isValidFolder(incoming()) && incoming().ownerId == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(folderId) && isValidFolder(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        isAdmin() || (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'color', 'updatedAt']))
+      );
+      allow delete: if isSignedIn() && isValidId(folderId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 10. Documents & Versions
+    match /documents/{documentId} {
+      allow get: if isSignedIn() && isValidId(documentId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(documentId) && isValidDocumentRecord(incoming()) && incoming().ownerId == request.auth.uid && incoming().versionCount == 1 && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(documentId) && isValidDocumentRecord(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        isAdmin() || (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+          'folderId', 'title', 'category', 'templateId', 'language', 'status', 'contentHtml', 'plainText', 'wordCount', 'versionCount', 'updatedAt'
+        ]))
+      );
+      allow delete: if isSignedIn() && isValidId(documentId) && (existing().ownerId == request.auth.uid || isAdmin());
+
+      match /versions/{versionId} {
+        allow get: if isSignedIn() && isValidId(documentId) && isValidId(versionId) && (
+          isAdmin() || (exists(/databases/$(database)/documents/documents/$(documentId)) && get(/databases/$(database)/documents/documents/$(documentId)).data.ownerId == request.auth.uid)
+        );
+        allow list: if isSignedIn() && (isAdmin() || existing().ownerId == request.auth.uid);
+        allow create: if isSignedIn() && isValidId(documentId) && isValidId(versionId) && isValidDocumentVersion(incoming()) && incoming().documentId == documentId && incoming().ownerId == request.auth.uid && incoming().createdAt == request.time && exists(/databases/$(database)/documents/documents/$(documentId)) && get(/databases/$(database)/documents/documents/$(documentId)).data.ownerId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(documentId) && isValidId(versionId) && (isAdmin() || existing().ownerId == request.auth.uid);
+      }
+    }
+
+    // 11. Assistant Sessions & Messages
+    match /assistantSessions/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(sessionId) && isValidAssistantSession(incoming()) && incoming().ownerId == request.auth.uid && incoming().messageCount == 0 && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(sessionId) && isValidAssistantSession(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        isAdmin() || (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'sourceFileName', 'sourceFileType', 'sourceTextExcerpt', 'secondaryFileName', 'secondaryTextExcerpt', 'messageCount', 'updatedAt'
+        ]))
+      );
+      allow delete: if isSignedIn() && isValidId(sessionId) && (existing().ownerId == request.auth.uid || isAdmin());
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(sessionId) && isValidId(messageId) && (
+          isAdmin() || (exists(/databases/$(database)/documents/assistantSessions/$(sessionId)) && get(/databases/$(database)/documents/assistantSessions/$(sessionId)).data.ownerId == request.auth.uid)
+        );
+        allow list: if isSignedIn() && (isAdmin() || existing().ownerId == request.auth.uid);
+        allow create: if isSignedIn() && isValidId(sessionId) && isValidId(messageId) && isValidAssistantMessage(incoming()) && incoming().sessionId == sessionId && incoming().ownerId == request.auth.uid && incoming().createdAt == request.time && exists(/databases/$(database)/documents/assistantSessions/$(sessionId)) && get(/databases/$(database)/documents/assistantSessions/$(sessionId)).data.ownerId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(sessionId) && isValidId(messageId) && (isAdmin() || existing().ownerId == request.auth.uid);
+      }
+    }
+
+    // 12. Activities
+    match /activities/{activityId} {
+      allow get: if isSignedIn() && isValidId(activityId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(activityId) && isValidActivityLog(incoming()) && incoming().ownerId == request.auth.uid && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(activityId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 13. Subscription Requests
+    match /subscriptionRequests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(requestId) && isValidSubscriptionRequest(incoming()) && incoming().ownerId == request.auth.uid && incoming().status == 'pending' && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(requestId) && isValidSubscriptionRequest(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isAdmin() && existing().status == 'pending';
+      allow delete: if isAdmin();
+    }
+  }
+}
