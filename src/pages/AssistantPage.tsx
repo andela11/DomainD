@@ -1,5 +1,5 @@
 import { FilePlus2, FileUp, Loader2, Send, Trash2 } from 'lucide-react';
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import { useAuth } from '../contexts/AuthContext.tsx';
 import { useToast } from '../contexts/ToastContext.tsx';
 import { postAiJson, uploadAndExtractFile, type ExtractedFileResponse } from '../lib/apiClient.ts';
@@ -46,8 +46,11 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
 
   const [uploadingA, setUploadingA] = useState(false);
   const [uploadingB, setUploadingB] = useState(false);
+  const [dragOverSlot, setDragOverSlot] = useState<'A' | 'B' | null>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
+
+  const formatSizeKo = (bytes: number) => `${Math.max(0.1, bytes / 1024).toFixed(1)} Ko`;
 
   useEffect(() => {
     if (!user) return;
@@ -95,9 +98,7 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
     }
   };
 
-  const handleUpload = async (e: ChangeEvent<HTMLInputElement>, slot: 'A' | 'B') => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const processFile = async (file: File, slot: 'A' | 'B') => {
     setError('');
     if (slot === 'A') setUploadingA(true);
     else setUploadingB(true);
@@ -119,6 +120,10 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
       } else {
         setSecondaryFile(extracted);
       }
+      showToast(
+        `Document ${slot} importé : « ${extracted.fileName} » (${extracted.fileType.toUpperCase()} · ${formatSizeKo(extracted.sizeBytes)}).`,
+        'success',
+      );
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Erreur d’importation du fichier.';
       setError(message);
@@ -126,8 +131,25 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
     } finally {
       if (slot === 'A') setUploadingA(false);
       else setUploadingB(false);
+    }
+  };
+
+  const handleUpload = async (e: ChangeEvent<HTMLInputElement>, slot: 'A' | 'B') => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      await processFile(file, slot);
+    } finally {
       e.target.value = '';
     }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLLabelElement>, slot: 'A' | 'B') => {
+    e.preventDefault();
+    setDragOverSlot(null);
+    if ((slot === 'A' && uploadingA) || (slot === 'B' && uploadingB)) return;
+    const file = e.dataTransfer.files?.[0];
+    if (file) void processFile(file, slot);
   };
 
   const sendPrompt = async (action: string, textToSend: string) => {
@@ -270,7 +292,18 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
         </p>
       </div>
 
-      {error && <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>}
+      {error && (
+        <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+          <p>{error}</p>
+          {(error.toLowerCase().includes('session expirée') ||
+            error.toLowerCase().includes('authentification') ||
+            error.toLowerCase().includes('vous connecter')) && (
+            <p className="mt-1 text-[11px] text-red-600">
+              Déconnectez-vous puis reconnectez-vous pour renouveler votre session sécurisée.
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Left: Files & History */}
@@ -279,31 +312,103 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
             <h3 className="font-display text-sm font-bold text-[#0A1128]">Documents sources</h3>
 
             <div className="space-y-2">
-              <label className="w-full py-3 px-4 border border-dashed border-slate-300 rounded-lg hover:border-[#2563EB] hover:bg-blue-50/40 transition-colors flex items-center justify-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-                {uploadingA ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileUp className="w-4 h-4 text-[#2563EB]" />}
-                <span>{primaryFile ? primaryFile.fileName : 'Importer Document A (PDF, DOCX, TXT)'}</span>
-                <input type="file" accept=".pdf,.docx,.txt" onChange={(e) => handleUpload(e, 'A')} className="hidden" />
+              <label
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (!uploadingA) setDragOverSlot('A');
+                }}
+                onDragLeave={() => setDragOverSlot((prev) => (prev === 'A' ? null : prev))}
+                onDrop={(e) => handleDrop(e, 'A')}
+                className={`w-full py-3 px-4 border border-dashed rounded-lg transition-colors flex items-center justify-center gap-2 text-xs font-medium text-slate-700 ${
+                  uploadingA
+                    ? 'border-[#2563EB] bg-blue-50/60 opacity-80 cursor-wait'
+                    : dragOverSlot === 'A'
+                      ? 'border-[#2563EB] bg-blue-50 cursor-pointer'
+                      : 'border-slate-300 hover:border-[#2563EB] hover:bg-blue-50/40 cursor-pointer'
+                }`}
+              >
+                {uploadingA ? <Loader2 className="w-4 h-4 animate-spin text-[#2563EB] shrink-0" /> : <FileUp className="w-4 h-4 text-[#2563EB] shrink-0" />}
+                <span className="truncate">
+                  {uploadingA
+                    ? 'Analyse du fichier en cours…'
+                    : primaryFile
+                      ? `${primaryFile.fileName}`
+                      : 'Importer Document A (PDF, DOCX, TXT)'}
+                </span>
+                <input
+                  type="file"
+                  accept=".pdf,.docx,.txt"
+                  disabled={uploadingA}
+                  onChange={(e) => handleUpload(e, 'A')}
+                  className="hidden"
+                />
               </label>
               {primaryFile && (
-                <button
-                  onClick={() => {
-                    setPrimaryFile(null);
-                    setActiveSessionId(null);
-                    setMessages([]);
-                  }}
-                  className="text-xs text-slate-500 hover:text-red-600 flex items-center gap-1 cursor-pointer"
-                >
-                  <Trash2 className="w-3 h-3" /> Retirer Document A
-                </button>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <span className="tabular-nums">
+                    {primaryFile.fileType.toUpperCase()} · {formatSizeKo(primaryFile.sizeBytes)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrimaryFile(null);
+                      setActiveSessionId(null);
+                      setMessages([]);
+                    }}
+                    className="hover:text-red-600 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" /> Retirer Document A
+                  </button>
+                </div>
               )}
             </div>
 
             <div className="space-y-2">
-              <label className="w-full py-2.5 px-4 border border-dashed border-slate-200 rounded-lg hover:border-slate-400 transition-colors flex items-center justify-center gap-2 text-xs text-slate-600 cursor-pointer">
-                {uploadingB ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileUp className="w-3.5 h-3.5" />}
-                <span>{secondaryFile ? secondaryFile.fileName : 'Ajouter Document B (pour comparer)'}</span>
-                <input type="file" accept=".pdf,.docx,.txt" onChange={(e) => handleUpload(e, 'B')} className="hidden" />
+              <label
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (!uploadingB) setDragOverSlot('B');
+                }}
+                onDragLeave={() => setDragOverSlot((prev) => (prev === 'B' ? null : prev))}
+                onDrop={(e) => handleDrop(e, 'B')}
+                className={`w-full py-2.5 px-4 border border-dashed rounded-lg transition-colors flex items-center justify-center gap-2 text-xs text-slate-600 ${
+                  uploadingB
+                    ? 'border-[#2563EB] bg-blue-50/60 opacity-80 cursor-wait'
+                    : dragOverSlot === 'B'
+                      ? 'border-[#2563EB] bg-blue-50 cursor-pointer'
+                      : 'border-slate-200 hover:border-slate-400 cursor-pointer'
+                }`}
+              >
+                {uploadingB ? <Loader2 className="w-4 h-4 animate-spin text-[#2563EB] shrink-0" /> : <FileUp className="w-3.5 h-3.5 shrink-0" />}
+                <span className="truncate">
+                  {uploadingB
+                    ? 'Analyse du fichier en cours…'
+                    : secondaryFile
+                      ? `${secondaryFile.fileName}`
+                      : 'Ajouter Document B (pour comparer)'}
+                </span>
+                <input
+                  type="file"
+                  accept=".pdf,.docx,.txt"
+                  disabled={uploadingB}
+                  onChange={(e) => handleUpload(e, 'B')}
+                  className="hidden"
+                />
               </label>
+              {secondaryFile && (
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <span className="tabular-nums">
+                    {secondaryFile.fileType.toUpperCase()} · {formatSizeKo(secondaryFile.sizeBytes)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSecondaryFile(null)}
+                    className="hover:text-red-600 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" /> Retirer Document B
+                  </button>
+                </div>
+              )}
             </div>
 
             {!primaryFile && (

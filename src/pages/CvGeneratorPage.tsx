@@ -7,6 +7,7 @@ import {
   Save,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useState, type ChangeEvent } from 'react';
 import { ExportPreviewModal } from '../components/ExportPreviewModal.tsx';
@@ -100,6 +101,12 @@ export function CvGeneratorPage({ onOpenEditor }: CvGeneratorPageProps) {
   const [mode, setMode] = useState<'generate' | 'adapt' | 'improve_imported'>('generate');
   const [jobOffer, setJobOffer] = useState('');
   const [importedCvText, setImportedCvText] = useState('');
+  const [importedCvPdfBase64, setImportedCvPdfBase64] = useState('');
+  const [importedFileMeta, setImportedFileMeta] = useState<{
+    name: string;
+    type: 'pdf' | 'docx' | 'txt';
+    sizeBytes: number;
+  } | null>(null);
   const [uploading, setUploading] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -123,11 +130,20 @@ export function CvGeneratorPage({ onOpenEditor }: CvGeneratorPageProps) {
     projects: '',
   });
 
+  const formatSizeKo = (bytes: number) => `${Math.max(0.1, bytes / 1024).toFixed(1)} Ko`;
+
+  const clearImportedFile = () => {
+    setImportedCvPdfBase64('');
+    setImportedFileMeta(null);
+    setImportedCvText('');
+  };
+
   const handleImportCvFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploading(true);
     setError('');
+    setSuccess('');
     try {
       const extracted = await uploadAndExtractFile(file);
       if (user) {
@@ -139,9 +155,22 @@ export function CvGeneratorPage({ onOpenEditor }: CvGeneratorPageProps) {
           purpose: 'cv_import',
         });
       }
-      setImportedCvText(extracted.extractedText);
+      setImportedFileMeta({
+        name: extracted.fileName,
+        type: extracted.fileType,
+        sizeBytes: extracted.sizeBytes,
+      });
+      if (extracted.fileType === 'pdf') {
+        setImportedCvPdfBase64(extracted.base64Pdf || '');
+        setImportedCvText('');
+      } else {
+        setImportedCvPdfBase64('');
+        setImportedCvText(extracted.extractedText);
+      }
       setMode('improve_imported');
-      setSuccess(`Fichier « ${extracted.fileName} » importé. Lancez l’optimisation IA pour obtenir des suggestions fidèles.`);
+      const okMsg = `CV « ${extracted.fileName} » (${extracted.fileType.toUpperCase()} · ${formatSizeKo(extracted.sizeBytes)}) importé avec succès. Lancez l’optimisation IA pour l’améliorer.`;
+      setSuccess(okMsg);
+      showToast(okMsg, 'success');
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Erreur lors de l’importation.';
       setError(message);
@@ -179,6 +208,7 @@ export function CvGeneratorPage({ onOpenEditor }: CvGeneratorPageProps) {
         mode,
         jobOffer,
         importedCvText,
+        importedCvPdfBase64: importedCvPdfBase64 || undefined,
         cvData: form,
       });
       setAiResult(res);
@@ -263,10 +293,20 @@ export function CvGeneratorPage({ onOpenEditor }: CvGeneratorPageProps) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#0A1128] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap">
-            {uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileUp className="w-3.5 h-3.5" />}
-            Importer un CV
-            <input type="file" accept=".pdf,.docx,.txt" onChange={handleImportCvFile} className="hidden" />
+          <label
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#0A1128] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap ${
+              uploading ? 'opacity-60 cursor-wait' : 'cursor-pointer'
+            }`}
+          >
+            {uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2563EB]" /> : <FileUp className="w-3.5 h-3.5" />}
+            {uploading ? 'Analyse du fichier…' : 'Importer un CV'}
+            <input
+              type="file"
+              accept=".pdf,.docx,.txt"
+              disabled={uploading}
+              onChange={handleImportCvFile}
+              className="hidden"
+            />
           </label>
           <button
             onClick={handleSaveAndOpen}
@@ -279,8 +319,38 @@ export function CvGeneratorPage({ onOpenEditor }: CvGeneratorPageProps) {
         </div>
       </div>
 
-      {error && <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>}
+      {error && (
+        <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+          <p>{error}</p>
+          {(error.toLowerCase().includes('session expirée') ||
+            error.toLowerCase().includes('authentification') ||
+            error.toLowerCase().includes('vous connecter')) && (
+            <p className="mt-1 text-[11px] text-red-600">
+              Déconnectez-vous puis reconnectez-vous pour renouveler votre session sécurisée.
+            </p>
+          )}
+        </div>
+      )}
       {success && <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">{success}</div>}
+      {importedFileMeta && (
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-blue-50 border border-blue-200 text-xs text-[#0A1128]">
+          <div className="flex items-center gap-2 min-w-0">
+            <FileUp className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+            <span className="font-medium truncate">{importedFileMeta.name}</span>
+            <span className="text-[11px] text-slate-600 shrink-0 tabular-nums">
+              {importedFileMeta.type.toUpperCase()} · {formatSizeKo(importedFileMeta.sizeBytes)}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={clearImportedFile}
+            className="text-slate-500 hover:text-red-600 p-1 rounded cursor-pointer shrink-0"
+            aria-label="Retirer le CV importé"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Left Form Column */}
@@ -576,13 +646,24 @@ export function CvGeneratorPage({ onOpenEditor }: CvGeneratorPageProps) {
             )}
 
             {mode === 'improve_imported' && (
-              <textarea
-                rows={4}
-                placeholder="Texte extrait du CV importé (ou importez un fichier PDF/DOCX/TXT en haut)…"
-                value={importedCvText}
-                onChange={(e) => setImportedCvText(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
+              <div className="space-y-2">
+                {importedFileMeta?.type === 'pdf' && (
+                  <p className="text-[11px] text-[#1D4ED8] bg-blue-50 border border-blue-200 rounded-md px-3 py-2">
+                    Le PDF « {importedFileMeta.name} » sera analysé directement par l’IA. Ajoutez ci-dessous des précisions facultatives.
+                  </p>
+                )}
+                <textarea
+                  rows={4}
+                  placeholder={
+                    importedFileMeta?.type === 'pdf'
+                      ? 'Précisions facultatives sur le CV PDF importé (ex. poste visé, éléments à mettre en avant)…'
+                      : 'Texte extrait du CV importé (ou importez un fichier PDF/DOCX/TXT en haut)…'
+                  }
+                  value={importedCvText}
+                  onChange={(e) => setImportedCvText(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
             )}
 
             <button

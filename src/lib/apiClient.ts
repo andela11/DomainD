@@ -1,30 +1,48 @@
 import { auth } from './firebase.ts';
 
-async function getAuthHeaders(): Promise<Record<string, string>> {
+async function getAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
   const user = auth.currentUser;
   if (!user) {
-    throw new Error('Veuillez vous connecter pour utiliser les fonctions IA.');
+    throw new Error('Veuillez vous connecter pour utiliser les fonctions IA et l’import de fichiers.');
   }
-  const token = await user.getIdToken();
+  const token = await user.getIdToken(forceRefresh);
   return {
     Authorization: `Bearer ${token}`,
   };
 }
 
+function formatHttpErrorMessage(status: number, serverError?: string): string {
+  if (serverError) return serverError;
+  if (status === 401) return 'Session expirée ou non autorisée. Veuillez vous reconnecter.';
+  if (status === 413) return 'Le fichier est trop volumineux pour être envoyé (limite recommandée : 8 Mo).';
+  if (status === 429) return 'Trop de requêtes en peu de temps. Patientez quelques instants.';
+  if (status === 502 || status === 503 || status === 504) {
+    return 'Le serveur est momentanément indisponible. Réessayez dans quelques secondes.';
+  }
+  return `Erreur serveur (${status}). Veuillez réessayer.`;
+}
+
 export async function postAiJson<TResponse>(endpoint: string, body: unknown): Promise<TResponse> {
-  const authHeaders = await getAuthHeaders();
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...authHeaders,
-    },
-    body: JSON.stringify(body),
-  });
+  const send = async (forceRefresh: boolean) => {
+    const authHeaders = await getAuthHeaders(forceRefresh);
+    return fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders,
+      },
+      body: JSON.stringify(body),
+    });
+  };
+
+  let res = await send(false);
+  if (res.status === 401 && auth.currentUser) {
+    res = await send(true);
+  }
 
   const data = (await res.json().catch(() => ({}))) as { error?: string } & TResponse;
   if (!res.ok) {
-    throw new Error(data.error || `Erreur serveur (${res.status}). Veuillez réessayer.`);
+    throw new Error(formatHttpErrorMessage(res.status, data.error));
   }
   return data;
 }
@@ -39,19 +57,32 @@ export interface ExtractedFileResponse {
 }
 
 export async function uploadAndExtractFile(file: File): Promise<ExtractedFileResponse> {
-  const authHeaders = await getAuthHeaders();
-  const formData = new FormData();
-  formData.append('file', file);
+  if (!file || file.size === 0) {
+    throw new Error('Le fichier sélectionné est vide.');
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('Le fichier dépasse la limite maximale de 10 Mo.');
+  }
 
-  const res = await fetch('/api/files/extract', {
-    method: 'POST',
-    headers: authHeaders,
-    body: formData,
-  });
+  const send = async (forceRefresh: boolean) => {
+    const authHeaders = await getAuthHeaders(forceRefresh);
+    const formData = new FormData();
+    formData.append('file', file);
+    return fetch('/api/files/extract', {
+      method: 'POST',
+      headers: authHeaders,
+      body: formData,
+    });
+  };
+
+  let res = await send(false);
+  if (res.status === 401 && auth.currentUser) {
+    res = await send(true);
+  }
 
   const data = (await res.json().catch(() => ({}))) as { error?: string } & ExtractedFileResponse;
   if (!res.ok) {
-    throw new Error(data.error || 'Impossible de traiter le fichier importé.');
+    throw new Error(formatHttpErrorMessage(res.status, data.error));
   }
   return data;
 }

@@ -88,18 +88,28 @@ function sanitizeAiHtml(html: string): string {
 
 function handleApiError(res: Response, err: unknown, fallbackMessage: string): void {
   const message = err instanceof Error ? err.message : fallbackMessage;
+  const explicitStatus =
+    err instanceof Error && 'statusCode' in err && typeof (err as { statusCode?: unknown }).statusCode === 'number'
+      ? (err as { statusCode: number }).statusCode
+      : undefined;
   console.error('DOCUMIND API error:', message);
   const lower = message.toLowerCase();
   const status =
-    lower.includes('clé api') || lower.includes('api_key') || lower.includes('api key')
+    explicitStatus ??
+    (lower.includes('clé api') || lower.includes('api_key') || lower.includes('api key')
       ? 503
       : lower.includes('resource_exhausted') || lower.includes('429') || lower.includes('quota')
         ? 429
-        : lower.includes('format non pris en charge') || lower.includes('vide') || lower.includes('invalide')
+        : lower.includes('format non pris en charge') ||
+            lower.includes('vide') ||
+            lower.includes('invalide') ||
+            lower.includes('aucun texte lisible') ||
+            lower.includes('pdf valide') ||
+            lower.includes('impossible de lire ce fichier')
           ? 400
           : lower.includes('unavailable') || lower.includes('econnreset') || lower.includes('fetch failed')
             ? 502
-            : 500;
+            : 500);
   const friendlyMessage =
     status === 503
       ? 'Le fournisseur IA n’est pas encore configuré côté serveur. Vérifiez la variable d’environnement requise.'
@@ -284,6 +294,7 @@ const cvSchema = z.object({
   mode: z.enum(['generate', 'adapt', 'improve_imported']).default('generate'),
   jobOffer: z.string().max(15000).optional().default(''),
   importedCvText: z.string().max(30000).optional().default(''),
+  importedCvPdfBase64: z.string().max(14_000_000).optional(),
   cvData: z.object({
     fullName: z.string().max(120).optional().default(''),
     headline: z.string().max(160).optional().default(''),
@@ -320,12 +331,22 @@ app.post('/api/ai/cv', requireFirebaseAuth, aiRateLimiter, async (req: Authentic
 
   try {
     const provider = getAIProvider();
-    const { language, mode, jobOffer, importedCvText, cvData } = parsed.data;
+    const { language, mode, jobOffer, importedCvText, importedCvPdfBase64, cvData } = parsed.data;
+
+    const multimodalParts: MultimodalInputPart[] = [];
+    if (importedCvPdfBase64) {
+      multimodalParts.push({
+        type: 'document',
+        mimeType: 'application/pdf',
+        base64Data: importedCvPdfBase64,
+      });
+    }
 
     const prompt = [
       `Mode demandé : ${mode}`,
       jobOffer ? `Offre d'emploi cible :\n${jobOffer}` : '',
       importedCvText ? `Texte d'un CV importé à améliorer (sans rien inventer) :\n${importedCvText}` : '',
+      importedCvPdfBase64 ? `Un CV au format PDF est joint en pièce jointe : extrais et améliore uniquement les informations réellement présentes.` : '',
       `Données saisies par le candidat :\n${JSON.stringify(cvData, null, 2)}`,
       `Retourne un objet JSON avec :
 - improvedSummary : résumé professionnel concis et impactant (3-4 phrases max) basé UNIQUEMENT sur les faits fournis.
@@ -344,6 +365,7 @@ app.post('/api/ai/cv', requireFirebaseAuth, aiRateLimiter, async (req: Authentic
     }>({
       systemInstruction: getCvSystemInstruction(language),
       prompt,
+      multimodalParts: multimodalParts.length > 0 ? multimodalParts : undefined,
       thinkingLevel: 'low',
       schema: {
         type: 'object',
@@ -673,8 +695,12 @@ app.post('/api/ai/editor-action', requireFirebaseAuth, aiRateLimiter, async (req
 
 // Multer error handler
 app.use((err: Error, _req: Request, res: Response, next: NextFunction) => {
-  if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
-    res.status(400).json({ error: 'Le fichier dépasse la limite maximale de 10 Mo.' });
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      res.status(400).json({ error: 'Le fichier dépasse la limite maximale de 10 Mo.' });
+      return;
+    }
+    res.status(400).json({ error: `Erreur lors du téléversement du fichier (${err.code}).` });
     return;
   }
   next(err);
