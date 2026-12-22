@@ -86,25 +86,51 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
-      if (nextUser) {
-        try {
-          const userProf = await ensureProfile(nextUser);
-          setProfile(userProf);
-          if (userProf?.preferredLocale) {
-            setLocaleState(userProf.preferredLocale);
-          }
-        } catch (err) {
-          console.error('Failed to load user profile:', err);
+    let active = true;
+    const safetyTimer = window.setTimeout(() => {
+      if (active) setAuthReady(true);
+    }, 4000);
+
+    const unsubscribe = onAuthStateChanged(
+      auth,
+      (nextUser) => {
+        if (!active) return;
+        window.clearTimeout(safetyTimer);
+        setUser(nextUser);
+        setAuthReady(true);
+
+        if (nextUser) {
+          void ensureProfile(nextUser)
+            .then((userProf) => {
+              if (!active) return;
+              setProfile(userProf);
+              if (userProf?.preferredLocale) {
+                setLocaleState(userProf.preferredLocale);
+              }
+            })
+            .catch((err) => {
+              console.error('Failed to load user profile:', err);
+              if (active) setProfile(null);
+            });
+        } else {
           setProfile(null);
         }
-      } else {
+      },
+      (err) => {
+        console.error('Firebase Auth state error:', err);
+        if (!active) return;
+        window.clearTimeout(safetyTimer);
+        setUser(null);
         setProfile(null);
-      }
-      setAuthReady(true);
-    });
-    return unsubscribe;
+        setAuthReady(true);
+      },
+    );
+
+    return () => {
+      active = false;
+      window.clearTimeout(safetyTimer);
+      unsubscribe();
+    };
   }, [ensureProfile]);
 
   const refreshProfile = useCallback(async () => {

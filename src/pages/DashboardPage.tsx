@@ -3,6 +3,7 @@ import {
   BookOpen,
   FilePlus2,
   FileText,
+  LayoutTemplate,
   Loader2,
   MessageSquareText,
   PenTool,
@@ -126,7 +127,16 @@ export function DashboardPage({ onNavigate, onOpenEditor, onOpenDetail, onCreate
 
       {/* Quick Access to Generators */}
       <section>
-        <h3 className="font-display text-sm font-bold text-[#0A1128] mb-3">Accès rapide aux outils</h3>
+        <div className="flex items-center justify-between gap-3 mb-3">
+          <h3 className="font-display text-sm font-bold text-[#0A1128]">Accès rapide aux outils</h3>
+          <button
+            onClick={() => onNavigate('templates')}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#2563EB] hover:underline cursor-pointer"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5" />
+            Parcourir les modèles (CV, Business Plan, Facture…)
+          </button>
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {[
             {

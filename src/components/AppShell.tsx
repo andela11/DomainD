@@ -4,6 +4,7 @@ import {
   FileText,
   FolderOpen,
   LayoutDashboard,
+  LayoutTemplate,
   LogOut,
   MailCheck,
   Menu,
@@ -40,6 +41,7 @@ export function AppShell({ activeRoute, pageTitle, onNavigate, onCreateBlankDoc,
     { key: 'cover_letter', label: copy.sidebar.coverLetter, icon: PenTool },
     { key: 'academic', label: copy.sidebar.academic, icon: BookOpen },
     { key: 'assistant', label: copy.sidebar.assistant, icon: MessageSquareText },
+    { key: 'templates', label: copy.sidebar.templates, icon: LayoutTemplate },
     { key: 'editor', label: copy.sidebar.editor, icon: FilePlus2 },
     ...(isAdmin ? [{ key: 'admin' as RouteKey, label: 'Administration', icon: ShieldCheck }] : []),
   ];
@@ -115,9 +117,9 @@ export function AppShell({ activeRoute, pageTitle, onNavigate, onCreateBlankDoc,
         {profile && (
           <div className="text-xs text-slate-400 space-y-1.5">
             <div className="flex items-center justify-between">
-              <span>{isUnlimited ? 'Administrateur' : PLAN_LABELS[profile.plan]}</span>
+              <span>{isUnlimited ? 'Administrateur' : (PLAN_LABELS[profile.plan] ?? PLAN_LABELS.free)}</span>
               <span className="font-mono tabular-nums text-slate-300">
-                {isUnlimited ? 'Illimité' : `${profile.aiUsedThisMonth}/${profile.aiQuotaLimit} IA`}
+                {isUnlimited ? 'Illimité' : `${profile.aiUsedThisMonth ?? 0}/${profile.aiQuotaLimit ?? 25} IA`}
               </span>
             </div>
             <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden">
@@ -126,7 +128,7 @@ export function AppShell({ activeRoute, pageTitle, onNavigate, onCreateBlankDoc,
                 style={{
                   width: isUnlimited
                     ? '100%'
-                    : `${Math.min(100, Math.round((profile.aiUsedThisMonth / Math.max(1, profile.aiQuotaLimit)) * 100))}%`,
+                    : `${Math.min(100, Math.round(((profile.aiUsedThisMonth ?? 0) / Math.max(1, profile.aiQuotaLimit ?? 25)) * 100))}%`,
                 }}
               />
             </div>

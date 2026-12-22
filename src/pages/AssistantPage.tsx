@@ -50,7 +50,7 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
 
-  const formatSizeKo = (bytes: number) => `${Math.max(0.1, bytes / 1024).toFixed(1)} Ko`;
+  const formatSizeKo = (bytes?: number) => `${Math.max(0.1, (typeof bytes === 'number' && Number.isFinite(bytes) ? bytes : 0) / 1024).toFixed(1)} Ko`;
 
   useEffect(() => {
     if (!user) return;
@@ -73,9 +73,9 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
         ? {
             fileName: session.sourceFileName,
             fileType: (session.sourceFileType as 'pdf' | 'docx' | 'txt') || 'txt',
-            extractedText: session.sourceTextExcerpt,
+            extractedText: session.sourceTextExcerpt || '',
             mimeType: 'text/plain',
-            sizeBytes: session.sourceTextExcerpt.length,
+            sizeBytes: (session.sourceTextExcerpt || '').length,
           }
         : null,
     );
@@ -84,9 +84,9 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
         ? {
             fileName: session.secondaryFileName,
             fileType: 'txt',
-            extractedText: session.secondaryTextExcerpt,
+            extractedText: session.secondaryTextExcerpt || '',
             mimeType: 'text/plain',
-            sizeBytes: session.secondaryTextExcerpt.length,
+            sizeBytes: (session.secondaryTextExcerpt || '').length,
           }
         : null,
     );
@@ -104,24 +104,32 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
     else setUploadingB(true);
     try {
       const extracted = await uploadAndExtractFile(file);
+      const safeFileType = (extracted.fileType || 'txt') as 'pdf' | 'docx' | 'txt';
+      const normalizedFile: ExtractedFileResponse = {
+        ...extracted,
+        fileName: extracted.fileName || file.name,
+        fileType: safeFileType,
+        extractedText: extracted.extractedText || '',
+        sizeBytes: typeof extracted.sizeBytes === 'number' && Number.isFinite(extracted.sizeBytes) ? extracted.sizeBytes : file.size,
+      };
       if (user) {
         void logUploadedFile({
           ownerId: user.uid,
-          fileName: extracted.fileName,
-          fileType: extracted.fileType,
-          sizeBytes: extracted.sizeBytes,
+          fileName: normalizedFile.fileName,
+          fileType: normalizedFile.fileType,
+          sizeBytes: normalizedFile.sizeBytes,
           purpose: slot === 'B' ? 'comparison' : 'assistant',
         });
       }
       if (slot === 'A') {
-        setPrimaryFile(extracted);
+        setPrimaryFile(normalizedFile);
         setActiveSessionId(null);
         setMessages([]);
       } else {
-        setSecondaryFile(extracted);
+        setSecondaryFile(normalizedFile);
       }
       showToast(
-        `Document ${slot} importé : « ${extracted.fileName} » (${extracted.fileType.toUpperCase()} · ${formatSizeKo(extracted.sizeBytes)}).`,
+        `Document ${slot} importé : « ${normalizedFile.fileName} » (${(normalizedFile.fileType || 'txt').toUpperCase()} · ${formatSizeKo(normalizedFile.sizeBytes)}).`,
         'success',
       );
     } catch (err) {
@@ -174,9 +182,9 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
 
     const hasSourceContent =
       Boolean(primaryFile?.base64Pdf) ||
-      Boolean(primaryFile && primaryFile.fileType !== 'pdf' && primaryFile.extractedText.trim()) ||
+      Boolean(primaryFile && primaryFile.fileType !== 'pdf' && (primaryFile.extractedText || '').trim()) ||
       Boolean(secondaryFile?.base64Pdf) ||
-      Boolean(secondaryFile && secondaryFile.fileType !== 'pdf' && secondaryFile.extractedText.trim()) ||
+      Boolean(secondaryFile && secondaryFile.fileType !== 'pdf' && (secondaryFile.extractedText || '').trim()) ||
       Boolean(rawNotes.trim());
 
     if (primaryFile?.fileType === 'pdf' && !primaryFile.base64Pdf) {
@@ -377,7 +385,7 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
               {primaryFile && (
                 <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
                   <span className="tabular-nums">
-                    {primaryFile.fileType.toUpperCase()} · {formatSizeKo(primaryFile.sizeBytes)}
+                    {(primaryFile.fileType || 'txt').toUpperCase()} · {formatSizeKo(primaryFile.sizeBytes)}
                   </span>
                   <button
                     type="button"
@@ -429,7 +437,7 @@ export function AssistantPage({ onOpenEditor }: AssistantPageProps) {
               {secondaryFile && (
                 <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
                   <span className="tabular-nums">
-                    {secondaryFile.fileType.toUpperCase()} · {formatSizeKo(secondaryFile.sizeBytes)}
+                    {(secondaryFile.fileType || 'txt').toUpperCase()} · {formatSizeKo(secondaryFile.sizeBytes)}
                   </span>
                   <button
                     type="button"

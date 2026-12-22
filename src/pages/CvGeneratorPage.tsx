@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  Camera,
   Download,
   FileUp,
   Loader2,
@@ -10,19 +11,20 @@ import {
   X,
 } from 'lucide-react';
 import { useState, type ChangeEvent } from 'react';
+import { CvDesignThumbnail, CvTemplatePreview } from '../components/CvTemplatePreview.tsx';
 import { ExportPreviewModal } from '../components/ExportPreviewModal.tsx';
 import { useAuth } from '../contexts/AuthContext.tsx';
 import { useToast } from '../contexts/ToastContext.tsx';
 import { postAiJson, uploadAndExtractFile } from '../lib/apiClient.ts';
-import { exportAsDocx, exportAsPdf } from '../lib/exporters.ts';
+import { exportDesignedCvPdf } from '../lib/cvDesignExporter.ts';
+import { CV_DESIGNS, CV_PALETTES, getPaletteById, type CvDesignId } from '../lib/cvThemes.ts';
+import { exportAsDocx } from '../lib/exporters.ts';
 import { createDocument, logActivity, logAIRequest, logUploadedFile } from '../lib/firestoreService.ts';
 import type { CvFormData } from '../types/documind.ts';
 
 interface CvGeneratorPageProps {
   onOpenEditor: (documentId: string) => void;
 }
-
-type CvTemplateId = 'moderne' | 'classique' | 'executif';
 
 interface CvAiResponse {
   improvedSummary: string;
@@ -97,7 +99,10 @@ function buildCvHtml(data: CvFormData): string {
 export function CvGeneratorPage({ onOpenEditor }: CvGeneratorPageProps) {
   const { user, profile, isUnlimited, locale, recordAiUsage } = useAuth();
   const { showToast } = useToast();
-  const [template, setTemplate] = useState<CvTemplateId>('moderne');
+  const [template, setTemplate] = useState<CvDesignId>('horizon');
+  const [paletteId, setPaletteId] = useState<string>('navy_blue');
+  const [photoDataUrl, setPhotoDataUrl] = useState<string>('');
+  const palette = getPaletteById(paletteId);
   const [mode, setMode] = useState<'generate' | 'adapt' | 'improve_imported'>('generate');
   const [jobOffer, setJobOffer] = useState('');
   const [importedCvText, setImportedCvText] = useState('');
@@ -168,7 +173,7 @@ export function CvGeneratorPage({ onOpenEditor }: CvGeneratorPageProps) {
         setImportedCvText(extracted.extractedText);
       }
       setMode('improve_imported');
-      const okMsg = `CV « ${extracted.fileName} » (${extracted.fileType.toUpperCase()} · ${formatSizeKo(extracted.sizeBytes)}) importé avec succès. Lancez l’optimisation IA pour l’améliorer.`;
+      const okMsg = `CV « ${extracted.fileName} » (${(extracted.fileType || 'txt').toUpperCase()} · ${formatSizeKo(extracted.sizeBytes)}) importé avec succès. Lancez l’optimisation IA pour l’améliorer.`;
       setSuccess(okMsg);
       showToast(okMsg, 'success');
     } catch (err) {
@@ -338,7 +343,7 @@ export function CvGeneratorPage({ onOpenEditor }: CvGeneratorPageProps) {
             <FileUp className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
             <span className="font-medium truncate">{importedFileMeta.name}</span>
             <span className="text-[11px] text-slate-600 shrink-0 tabular-nums">
-              {importedFileMeta.type.toUpperCase()} · {formatSizeKo(importedFileMeta.sizeBytes)}
+              {(importedFileMeta.type || 'txt').toUpperCase()} · {formatSizeKo(importedFileMeta.sizeBytes)}
             </span>
           </div>
           <button
@@ -358,6 +363,74 @@ export function CvGeneratorPage({ onOpenEditor }: CvGeneratorPageProps) {
           {/* Personal Info */}
           <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
             <h3 className="font-display text-base font-bold text-[#0A1128]">01. Informations personnelles</h3>
+            <div className="flex flex-wrap items-center gap-4 pb-2 border-b border-slate-100">
+              {photoDataUrl ? (
+                <img
+                  src={photoDataUrl}
+                  alt="Portrait CV"
+                  className="w-14 h-14 rounded-full object-cover border border-slate-200 shrink-0"
+                />
+              ) : (
+                <div className="w-14 h-14 rounded-full bg-slate-100 border border-dashed border-slate-300 flex items-center justify-center text-slate-400 shrink-0">
+                  <Camera className="w-5 h-5" />
+                </div>
+              )}
+              <div className="flex-1 min-w-[160px]">
+                <p className="text-xs font-semibold text-[#0A1128]">Photo de profil (facultative)</p>
+                <p className="text-[11px] text-slate-500">Affichée sur les designs Horizon, Prestige, Studio, Atlas et Éditorial.</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="px-3 py-1.5 text-xs font-medium text-[#0A1128] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap">
+                  {photoDataUrl ? 'Changer' : 'Ajouter photo'}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        const img = new Image();
+                        img.onload = () => {
+                          const maxDim = 320;
+                          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+                          const canvas = document.createElement('canvas');
+                          canvas.width = Math.round(img.width * scale);
+                          canvas.height = Math.round(img.height * scale);
+                          const ctx = canvas.getContext('2d');
+                          if (ctx) {
+                            // Center-crop square for crisp avatar framing
+                            const side = Math.min(img.width, img.height);
+                            const sx = (img.width - side) / 2;
+                            const sy = (img.height - side) / 2;
+                            canvas.width = maxDim;
+                            canvas.height = maxDim;
+                            ctx.drawImage(img, sx, sy, side, side, 0, 0, maxDim, maxDim);
+                            setPhotoDataUrl(canvas.toDataURL('image/jpeg', 0.88));
+                          }
+                        };
+                        if (typeof reader.result === 'string') {
+                          img.src = reader.result;
+                        }
+                      };
+                      reader.readAsDataURL(file);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+                {photoDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setPhotoDataUrl('')}
+                    className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                    aria-label="Retirer la photo"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <input
                 type="text"
@@ -722,172 +795,119 @@ export function CvGeneratorPage({ onOpenEditor }: CvGeneratorPageProps) {
             </section>
           )}
 
-          {/* Template selector + export bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
-              {(
-                [
-                  { id: 'moderne', label: 'Moderne' },
-                  { id: 'classique', label: 'Classique' },
-                  { id: 'executif', label: 'Exécutif' },
-                ] as const
-              ).map((t) => (
-                <button
-                  key={t.id}
-                  onClick={() => setTemplate(t.id)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                    template === t.id ? 'bg-white text-[#0A1128] shadow-sm' : 'text-slate-600 hover:text-[#0A1128]'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setPreviewOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#2563EB] hover:bg-blue-700 rounded-lg cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" /> Aperçu &amp; export
-              </button>
-              <button
-                type="button"
-                onClick={() => exportAsPdf(`CV-${form.fullName || 'documind'}`, buildCvHtml(form))}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-              >
-                PDF
-              </button>
-              <button
-                type="button"
-                onClick={() => void exportAsDocx(`CV-${form.fullName || 'documind'}`, buildCvHtml(form))}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" /> Word
-              </button>
-            </div>
-          </div>
-
-          {/* Live CV Preview Sheet */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
-            <div
-              className={`p-8 ${
-                template === 'executif'
-                  ? 'bg-[#0A1128] text-white'
-                  : template === 'moderne'
-                    ? 'border-b-4 border-[#2563EB] bg-white text-[#0A1128]'
-                    : 'border-b border-slate-300 bg-white text-center text-[#0A1128]'
-              }`}
-            >
-              <h3 className="font-display text-2xl font-bold">{form.fullName || 'Votre nom complet'}</h3>
-              {form.headline && (
-                <p className={`text-sm mt-1 ${template === 'executif' ? 'text-blue-300' : 'text-[#2563EB] font-medium'}`}>
-                  {form.headline}
+          {/* Design Gallery Picker + Color Palettes + Export Bar */}
+          <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-sm font-bold text-[#0A1128]">Designs de CV</h3>
+                <p className="text-[11px] text-slate-500">
+                  Choisissez une mise en page puis personnalisez la couleur.
                 </p>
-              )}
-              <p className={`text-xs mt-2 ${template === 'executif' ? 'text-slate-300' : 'text-slate-500'}`}>
-                {[form.location, form.phone, form.email].filter(Boolean).join(' · ') || 'Ville · Téléphone · E-mail'}
-              </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    exportDesignedCvPdf({
+                      form,
+                      design: template,
+                      palette,
+                      photoDataUrl: photoDataUrl || undefined,
+                    });
+                    if (user) {
+                      void logActivity(
+                        user.uid,
+                        'export',
+                        `Export PDF Design (${template}) : CV ${form.fullName || ''}`,
+                        'cv',
+                        '',
+                      );
+                    }
+                    showToast('CV exporté en PDF haute qualité.', 'success');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" /> PDF Design
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void exportAsDocx(`CV-${form.fullName || 'documind'}`, buildCvHtml(form))}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                >
+                  Word
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewOpen(true)}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer whitespace-nowrap"
+                >
+                  Aperçu texte
+                </button>
+              </div>
             </div>
 
-            <div className="p-8 space-y-6 text-sm text-slate-700">
-              {form.summary && (
-                <div>
-                  <h4 className="text-xs font-bold text-[#0A1128] border-b border-slate-200 pb-1 mb-2">
-                    Profil professionnel
-                  </h4>
-                  <p className="leading-relaxed">{form.summary}</p>
-                </div>
-              )}
-
-              {form.experiences.some((e) => e.role || e.company) && (
-                <div>
-                  <h4 className="text-xs font-bold text-[#0A1128] border-b border-slate-200 pb-1 mb-3">
-                    Expériences professionnelles
-                  </h4>
-                  <div className="space-y-3">
-                    {form.experiences
-                      .filter((e) => e.role || e.company)
-                      .map((exp, idx) => (
-                        <div key={idx}>
-                          <div className="flex flex-wrap justify-between gap-2">
-                            <p className="font-semibold text-[#0A1128]">{exp.role || 'Poste'}</p>
-                            <span className="text-xs text-slate-500 tabular-nums">{exp.period}</span>
-                          </div>
-                          <p className="text-xs text-slate-500 mb-1">
-                            {[exp.company, exp.location].filter(Boolean).join(' · ')}
-                          </p>
-                          {exp.description && <p className="text-xs leading-relaxed whitespace-pre-line">{exp.description}</p>}
-                        </div>
-                      ))}
-                  </div>
-                </div>
-              )}
-
-              {form.education.some((e) => e.degree || e.institution) && (
-                <div>
-                  <h4 className="text-xs font-bold text-[#0A1128] border-b border-slate-200 pb-1 mb-3">
-                    Formations
-                  </h4>
-                  <div className="space-y-2.5">
-                    {form.education
-                      .filter((e) => e.degree || e.institution)
-                      .map((ed, idx) => (
-                        <div key={idx}>
-                          <div className="flex justify-between gap-2">
-                            <p className="font-semibold text-[#0A1128]">{ed.degree || 'Diplôme'}</p>
-                            <span className="text-xs text-slate-500 tabular-nums">{ed.period}</span>
-                          </div>
-                          <p className="text-xs text-slate-500">
-                            {[ed.institution, ed.details].filter(Boolean).join(' · ')}
-                          </p>
-                        </div>
-                      ))}
-                  </div>
-                </div>
-              )}
-
-              {(form.skills || form.languages) && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-                  {form.skills && (
-                    <div>
-                      <h4 className="text-xs font-bold text-[#0A1128] border-b border-slate-200 pb-1 mb-1.5">
-                        Compétences
-                      </h4>
-                      <p className="text-xs leading-relaxed">{form.skills}</p>
-                    </div>
-                  )}
-                  {form.languages && (
-                    <div>
-                      <h4 className="text-xs font-bold text-[#0A1128] border-b border-slate-200 pb-1 mb-1.5">
-                        Langues
-                      </h4>
-                      <p className="text-xs leading-relaxed">{form.languages}</p>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {form.certifications && (
-                <div>
-                  <h4 className="text-xs font-bold text-[#0A1128] border-b border-slate-200 pb-1 mb-1.5">
-                    Certifications
-                  </h4>
-                  <p className="text-xs leading-relaxed">{form.certifications}</p>
-                </div>
-              )}
-
-              {form.projects && (
-                <div>
-                  <h4 className="text-xs font-bold text-[#0A1128] border-b border-slate-200 pb-1 mb-1.5">
-                    Projets et réalisations
-                  </h4>
-                  <p className="text-xs leading-relaxed">{form.projects}</p>
-                </div>
-              )}
+            {/* 6 Visual Design Thumbnails */}
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+              {CV_DESIGNS.map((d) => {
+                const active = template === d.id;
+                return (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => setTemplate(d.id)}
+                    className="flex flex-col items-center gap-1 text-center cursor-pointer group"
+                    title={`${d.name} — ${d.tagline}`}
+                  >
+                    <CvDesignThumbnail design={d.id} palette={palette} active={active} />
+                    <span
+                      className={`text-[11px] leading-tight truncate w-full ${
+                        active ? 'font-bold text-[#0A1128]' : 'text-slate-600 group-hover:text-[#0A1128]'
+                      }`}
+                    >
+                      {d.name}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
-          </div>
+
+            {/* Color Palette Swatches */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <span className="text-[11px] font-medium text-slate-600">Palette de couleurs :</span>
+              <div className="flex items-center gap-2">
+                {CV_PALETTES.map((p) => {
+                  const selected = p.id === paletteId;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setPaletteId(p.id)}
+                      title={p.name}
+                      aria-label={`Palette ${p.name}`}
+                      className={`w-6 h-6 rounded-full p-0.5 border transition-transform cursor-pointer ${
+                        selected ? 'scale-110 border-[#0A1128] ring-2 ring-slate-200' : 'border-slate-300 hover:scale-105'
+                      }`}
+                    >
+                      <span
+                        className="block w-full h-full rounded-full overflow-hidden"
+                        style={{
+                          background: `linear-gradient(135deg, ${p.primary} 50%, ${p.accent} 50%)`,
+                        }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+
+          {/* Live Canva-Grade CV Preview */}
+          <CvTemplatePreview
+            form={form}
+            design={template}
+            palette={palette}
+            photoDataUrl={photoDataUrl || undefined}
+          />
         </div>
       </div>
       <ExportPreviewModal

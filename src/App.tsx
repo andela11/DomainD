@@ -19,6 +19,7 @@ import { LegalPages } from './pages/LegalPages.tsx';
 import { LibraryPage } from './pages/LibraryPage.tsx';
 import { PricingPage } from './pages/PricingPage.tsx';
 import { ProfilePage } from './pages/ProfilePage.tsx';
+import { TemplatesPage } from './pages/TemplatesPage.tsx';
 import type { RouteKey } from './types/documind.ts';
 
 const PUBLIC_ROUTES = new Set<RouteKey>([
@@ -45,6 +46,7 @@ const PAGE_TITLES: Record<RouteKey, string> = {
   cover_letter: 'Lettres de motivation',
   academic: 'Documents académiques',
   assistant: 'Assistant documentaire IA',
+  templates: 'Modèles de documents',
   editor: 'Éditeur documentaire',
   library: 'Bibliothèque de documents',
   document_detail: 'Détail du document',
@@ -159,6 +161,9 @@ function DocumindRouter() {
       )}
       {route === 'assistant' && (
         <AssistantPage onOpenEditor={(id) => openEditor(id)} />
+      )}
+      {route === 'templates' && (
+        <TemplatesPage onOpenEditor={(id) => openEditor(id)} onNavigate={navigate} />
       )}
       {route === 'editor' && (
         <EditorPage

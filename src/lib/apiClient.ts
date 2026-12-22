@@ -56,6 +56,16 @@ export interface ExtractedFileResponse {
   sizeBytes: number;
 }
 
+function inferFileType(rawType: unknown, fileName: string): 'pdf' | 'docx' | 'txt' {
+  if (rawType === 'pdf' || rawType === 'docx' || rawType === 'txt') return rawType;
+  const lower = (typeof rawType === 'string' ? rawType : '').toLowerCase();
+  if (lower === 'pdf' || lower === 'docx' || lower === 'txt') return lower;
+  const ext = fileName.toLowerCase().split('.').pop() || '';
+  if (ext === 'pdf') return 'pdf';
+  if (ext === 'docx') return 'docx';
+  return 'txt';
+}
+
 export async function uploadAndExtractFile(file: File): Promise<ExtractedFileResponse> {
   if (!file || file.size === 0) {
     throw new Error('Le fichier sélectionné est vide.');
@@ -80,11 +90,48 @@ export async function uploadAndExtractFile(file: File): Promise<ExtractedFileRes
     res = await send(true);
   }
 
-  const data = (await res.json().catch(() => ({}))) as { error?: string } & ExtractedFileResponse;
-  if (!res.ok) {
-    throw new Error(formatHttpErrorMessage(res.status, data.error));
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.toLowerCase().includes('application/json')) {
+    throw new Error(formatHttpErrorMessage(res.status, 'Réponse invalide du serveur lors de l’analyse du fichier.'));
   }
-  return data;
+
+  const raw = (await res.json().catch(() => null)) as
+    | ({ error?: string; type?: string; text?: string; base64?: string } & Partial<ExtractedFileResponse>)
+    | null;
+  if (!res.ok) {
+    throw new Error(formatHttpErrorMessage(res.status, raw?.error));
+  }
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('Réponse incomplète du serveur lors de l’analyse du fichier. Veuillez réessayer.');
+  }
+
+  const fileName = typeof raw.fileName === 'string' && raw.fileName.trim() ? raw.fileName : file.name;
+  const fileType = inferFileType(raw.fileType ?? raw.type, fileName);
+  const extractedText =
+    typeof raw.extractedText === 'string'
+      ? raw.extractedText
+      : typeof raw.text === 'string'
+        ? raw.text
+        : '';
+  const base64Pdf =
+    typeof raw.base64Pdf === 'string'
+      ? raw.base64Pdf
+      : typeof raw.base64 === 'string'
+        ? raw.base64
+        : undefined;
+
+  if (!extractedText && !base64Pdf) {
+    throw new Error('Impossible d’extraire le contenu de ce fichier. Vérifiez son format et réessayez.');
+  }
+
+  return {
+    fileName,
+    fileType,
+    extractedText,
+    ...(base64Pdf ? { base64Pdf } : {}),
+    mimeType: typeof raw.mimeType === 'string' && raw.mimeType ? raw.mimeType : file.type || 'application/octet-stream',
+    sizeBytes: typeof raw.sizeBytes === 'number' && Number.isFinite(raw.sizeBytes) ? raw.sizeBytes : file.size,
+  };
 }
 
 export interface ServerExportOptions {

@@ -22,6 +22,7 @@ export type RouteKey =
   | 'cover_letter'
   | 'academic'
   | 'assistant'
+  | 'templates'
   | 'editor'
   | 'library'
   | 'document_detail'
