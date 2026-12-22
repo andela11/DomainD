@@ -1,10 +1,22 @@
-import { AlertTriangle, Download, Loader2, Save, Sparkles } from 'lucide-react';
-import { useState } from 'react';
+import { Download, ImagePlus, Loader2, Save, Sparkles, Trash2 } from 'lucide-react';
+import { useState, type ChangeEvent } from 'react';
+import {
+  AcademicDesignThumbnail,
+  AcademicTemplatePreview,
+} from '../components/AcademicTemplatePreview.tsx';
 import { ExportPreviewModal } from '../components/ExportPreviewModal.tsx';
 import { useAuth } from '../contexts/AuthContext.tsx';
 import { useToast } from '../contexts/ToastContext.tsx';
+import { exportDesignedAcademicPdf } from '../lib/academicDesignExporter.ts';
+import {
+  ACADEMIC_DESIGNS,
+  ACADEMIC_PALETTES,
+  getAcademicPaletteById,
+  type AcademicDesignId,
+  type AcademicDocumentMeta,
+} from '../lib/academicThemes.ts';
 import { postAiJson } from '../lib/apiClient.ts';
-import { exportAsDocx, exportAsPdf } from '../lib/exporters.ts';
+import { exportAsDocx } from '../lib/exporters.ts';
 import { createDocument, logActivity, logAIRequest } from '../lib/firestoreService.ts';
 import { sanitizeHtml } from '../lib/sanitizeHtml.ts';
 
@@ -40,16 +52,75 @@ export function AcademicGeneratorPage({ onOpenEditor }: AcademicGeneratorPagePro
   const [topic, setTopic] = useState('');
   const [academicLevel, setAcademicLevel] = useState('Licence 3 / Master');
   const [institution, setInstitution] = useState(profile?.institution || '');
+  const [authorName, setAuthorName] = useState(profile?.displayName || '');
+  const [supervisor, setSupervisor] = useState('');
+  const [academicYear, setAcademicYear] = useState('2025 – 2026');
+  const [logoDataUrl, setLogoDataUrl] = useState('');
   const [problemStatement, setProblemStatement] = useState('');
   const [targetSection, setTargetSection] = useState('');
   const [existingNotes, setExistingNotes] = useState('');
   const [citationStyle, setCitationStyle] = useState<'APA' | 'ISO 690' | 'Chicago' | 'Autre'>('APA');
+
+  const [design, setDesign] = useState<AcademicDesignId>('universite');
+  const [paletteId, setPaletteId] = useState<string>('navy_royal');
 
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<AcademicResponse | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
+
+  const palette = getAcademicPaletteById(paletteId);
+  const docTypeLabel = DOC_TYPES.find((t) => t.id === docType)?.label || 'Document académique';
+
+  const documentMeta: AcademicDocumentMeta = {
+    title: result?.title || topic || docTypeLabel,
+    docTypeLabel,
+    institution,
+    academicLevel,
+    authorName,
+    supervisor,
+    academicYear,
+    citationStyle,
+    problemStatement: problemStatement.trim() || undefined,
+    logoDataUrl: logoDataUrl || undefined,
+  };
+
+  const handleLogoUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showToast('Veuillez sélectionner une image (PNG, JPG ou WebP) pour le logo.', 'error');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      showToast('Le logo ne doit pas dépasser 4 Mo.', 'error');
+      e.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 280;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          setLogoDataUrl(canvas.toDataURL('image/png'));
+          showToast('Logo de l’établissement ajouté.', 'success');
+        }
+      };
+      img.onerror = () => showToast('Impossible de charger cette image.', 'error');
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
 
   const handleGenerate = async () => {
     if (topic.trim().length < 3) {
@@ -129,11 +200,11 @@ export function AcademicGeneratorPage({ onOpenEditor }: AcademicGeneratorPagePro
         ownerId: user.uid,
         title: result.title || topic,
         category: 'academic',
-        templateId: docType,
+        templateId: `${docType}:${design}:${paletteId}`,
         language: locale,
         status: 'draft',
         contentHtml: result.contentHtml,
-        versionSummary: `Généré (${DOC_TYPES.find((t) => t.id === docType)?.label || docType})`,
+        versionSummary: `Généré (${docTypeLabel} · Design ${design})`,
       });
       onOpenEditor(id);
     } catch (err) {
@@ -143,18 +214,39 @@ export function AcademicGeneratorPage({ onOpenEditor }: AcademicGeneratorPagePro
     }
   };
 
+  const handleExportDesignPdf = () => {
+    exportDesignedAcademicPdf({
+      meta: documentMeta,
+      design,
+      palette,
+      outline: result?.outline || [],
+      contentHtml: result?.contentHtml || '',
+    });
+    if (user) {
+      void logActivity(
+        user.uid,
+        'export',
+        `Export PDF Design (${design}) : ${documentMeta.title}`,
+        'academic',
+        '',
+      );
+    }
+    showToast('Document académique exporté en PDF haute qualité.', 'success');
+  };
+
   return (
     <div className="space-y-6">
       <div>
         <h2 className="font-display text-2xl font-bold text-[#0A1128]">Générateur de documents académiques</h2>
         <p className="text-sm text-slate-600 mt-0.5">
-          Plans structurés, chapitres, rapports de stage et synthèses. Les références à vérifier sont explicitement signalées.
+          Choisissez votre mise en page, personnalisez la page de garde et générez vos rapports de stage, mémoires, exposés et synthèses.
         </p>
       </div>
 
       {error && <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>}
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        {/* Left: Form */}
         <div className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -227,6 +319,55 @@ export function AcademicGeneratorPage({ onOpenEditor }: AcademicGeneratorPagePro
             className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
           />
 
+          {/* Cover page metadata */}
+          <div className="pt-2 border-t border-slate-100 space-y-3">
+            <p className="text-xs font-semibold text-[#0A1128]">Informations de la page de garde</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <input
+                type="text"
+                placeholder="Auteur (Nom et prénom)"
+                value={authorName}
+                onChange={(e) => setAuthorName(e.target.value)}
+                className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              />
+              <input
+                type="text"
+                placeholder="Encadreur / Directeur"
+                value={supervisor}
+                onChange={(e) => setSupervisor(e.target.value)}
+                className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                type="text"
+                placeholder="Année académique"
+                value={academicYear}
+                onChange={(e) => setAcademicYear(e.target.value)}
+                className="w-36 px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              />
+              <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-dashed border-slate-300 rounded-lg hover:border-[#2563EB] cursor-pointer">
+                <ImagePlus className="w-3.5 h-3.5 text-[#2563EB]" />
+                <span>{logoDataUrl ? 'Changer le logo' : 'Logo établissement'}</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handleLogoUpload}
+                  className="hidden"
+                />
+              </label>
+              {logoDataUrl && (
+                <button
+                  type="button"
+                  onClick={() => setLogoDataUrl('')}
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-red-600 cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" /> Retirer
+                </button>
+              )}
+            </div>
+          </div>
+
           <textarea
             rows={2}
             placeholder="Problématique ou objectifs de recherche"
@@ -263,83 +404,123 @@ export function AcademicGeneratorPage({ onOpenEditor }: AcademicGeneratorPagePro
           </button>
         </div>
 
+        {/* Right: Design Picker + Live Preview */}
         <div className="xl:col-span-7 space-y-4">
-          {!result ? (
-            <div className="bg-white border border-dashed border-slate-300 rounded-xl p-12 text-center">
-              <p className="font-display text-base font-semibold text-[#0A1128]">Votre document académique apparaîtra ici</p>
-              <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">
-                Sélectionnez votre type de travail et renseignez le sujet pour obtenir un plan, un chapitre structuré ou une synthèse rigoureuse.
-              </p>
-            </div>
-          ) : (
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                <h3 className="font-display text-sm font-bold text-[#0A1128] truncate max-w-md">{result.title}</h3>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPreviewOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#2563EB] hover:bg-blue-700 rounded-md cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" /> Aperçu &amp; export
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => exportAsPdf(result.title, result.contentHtml)}
-                    className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
-                  >
-                    PDF
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void exportAsDocx(result.title, result.contentHtml)}
-                    className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
-                  >
-                    DOCX
-                  </button>
-                  <button
-                    onClick={handleSave}
-                    disabled={saving}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#0A1128] hover:bg-[#111D3B] rounded-md cursor-pointer"
-                  >
-                    {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                    Ouvrir dans l’éditeur
-                  </button>
-                </div>
+          {/* Design Gallery Picker */}
+          <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-sm font-bold text-[#0A1128]">Designs académiques</h3>
+                <p className="text-[11px] text-slate-500">
+                  Choisissez une mise en page de couverture et de document puis personnalisez la couleur.
+                </p>
               </div>
-
-              {result.verificationWarnings.length > 0 && (
-                <div className="mx-6 mt-5 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                  <p className="font-semibold flex items-center gap-1.5 mb-1">
-                    <AlertTriangle className="w-3.5 h-3.5" /> Vérification bibliographique et factuelle requise
-                  </p>
-                  <ul className="space-y-1">
-                    {result.verificationWarnings.map((w, i) => (
-                      <li key={i}>— {w}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {result.outline.length > 0 && (
-                <div className="mx-6 mt-5 p-4 rounded-lg bg-slate-50 border border-slate-200">
-                  <p className="text-xs font-semibold text-[#0A1128] mb-2">Plan structuré</p>
-                  <ol className="list-decimal list-inside space-y-1 text-xs text-slate-700">
-                    {result.outline.map((item, i) => (
-                      <li key={i}>{item}</li>
-                    ))}
-                  </ol>
-                </div>
-              )}
-
-              <div
-                className="p-8 doc-editor-content text-sm"
-                dangerouslySetInnerHTML={{ __html: sanitizeHtml(result.contentHtml) }}
-              />
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportDesignPdf}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" /> PDF Design
+                </button>
+                {result && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void exportAsDocx(result.title || topic, result.contentHtml)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                    >
+                      Word
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewOpen(true)}
+                      className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer whitespace-nowrap"
+                    >
+                      Aperçu texte
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSave}
+                      disabled={saving}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#0A1128] hover:bg-[#111D3B] rounded-lg cursor-pointer whitespace-nowrap"
+                    >
+                      {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                      Éditeur
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
-          )}
+
+            {/* 6 Miniature Cover Thumbnails */}
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+              {ACADEMIC_DESIGNS.map((d) => {
+                const active = design === d.id;
+                return (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => setDesign(d.id)}
+                    className="flex flex-col items-center gap-1 text-center cursor-pointer group"
+                    title={`${d.name} — ${d.tagline}`}
+                  >
+                    <AcademicDesignThumbnail design={d.id} palette={palette} active={active} />
+                    <span
+                      className={`text-[11px] leading-tight truncate w-full ${
+                        active ? 'font-bold text-[#0A1128]' : 'text-slate-600 group-hover:text-[#0A1128]'
+                      }`}
+                    >
+                      {d.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Color Palette Swatches */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <span className="text-[11px] font-medium text-slate-600">Palette de couleurs :</span>
+              <div className="flex items-center gap-2">
+                {ACADEMIC_PALETTES.map((p) => {
+                  const selected = p.id === paletteId;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setPaletteId(p.id)}
+                      title={p.name}
+                      aria-label={`Palette ${p.name}`}
+                      className={`w-6 h-6 rounded-full p-0.5 border transition-transform cursor-pointer ${
+                        selected ? 'scale-110 border-[#0A1128] ring-2 ring-slate-200' : 'border-slate-300 hover:scale-105'
+                      }`}
+                    >
+                      <span
+                        className="block w-full h-full rounded-full overflow-hidden"
+                        style={{
+                          background: `linear-gradient(135deg, ${p.primary} 50%, ${p.accent} 50%)`,
+                        }}
+                      />
+                    </button>
+                  );
+                })}
+                <span className="text-[11px] text-slate-500 ml-1 hidden sm:inline">{palette.name}</span>
+              </div>
+            </div>
+          </section>
+
+          {/* Live Designed Preview */}
+          <AcademicTemplatePreview
+            meta={documentMeta}
+            design={design}
+            palette={palette}
+            outline={result?.outline || []}
+            contentHtml={result?.contentHtml}
+            verificationWarnings={result?.verificationWarnings || []}
+          />
         </div>
       </div>
+
       {result && (
         <ExportPreviewModal
           open={previewOpen}
