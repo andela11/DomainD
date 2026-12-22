@@ -35,6 +35,32 @@ const PORT = Number(process.env.PORT) || 3000;
 
 app.set('trust proxy', 1);
 app.use(securityHeaders);
+
+const allowedOrigins = new Set(
+  [
+    process.env.APP_URL || '',
+    ...(process.env.CORS_ORIGINS || '').split(','),
+  ]
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean),
+);
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const origin = (req.headers.origin || '').trim().replace(/\/+$/, '');
+  if (origin && allowedOrigins.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
 app.use(
   express.json({
     limit: '16mb',

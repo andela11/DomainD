@@ -68,7 +68,10 @@ psql -h "$PG_HOST" -U "$PG_USER" -d "$PG_DATABASE" -f docs/postgres-schema.sql
 
 ## 7. Déploiement, HTTPS, sauvegardes et journalisation
 
-- **Frontend / Backend** : Déploiement sur Cloud Run, Render, Fly.io ou VPS Nginx avec certificat TLS/HTTPS (Let's Encrypt).
+- **Frontend / Backend (hébergement unifié)** : Déploiement sur Cloud Run, Render, Fly.io ou VPS Nginx avec certificat TLS/HTTPS (Let's Encrypt).
+- **Cloudflare Pages (frontend statique) + Backend Node.js séparé** :
+  - Cloudflare Pages ne sert que les fichiers statiques (`dist/`) : l'importation locale des fichiers (PDF, DOCX, TXT, MD, CSV, JSON) fonctionne directement dans le navigateur, mais les routes `/api/ai/*`, `/api/export/*` et `/api/payments/*` nécessitent le serveur Node.js (`server.ts`).
+  - Déployez le serveur Node.js (`npm run start`) sur Render, Railway, Fly.io ou Cloud Run, puis configurez `CORS_ORIGINS="https://votre-site.pages.dev,https://votre-domaine.com"` côté backend et `VITE_API_BASE_URL="https://votre-backend-api.com"` côté Cloudflare Pages avant de relancer le build frontend.
 - **Domaine personnalisé** : Pointer un enregistrement `CNAME` / `A` vers l'hébergeur et ajouter le domaine aux domaines autorisés Firebase Authentication.
 - **Sauvegardes** : Activer les exports quotidiens programmés Firestore (ou `pg_dump` chiffré quotidien vers S3/GCS avec rétention 30 jours).
 - **Journalisation** : Les appels IA sont tracés dans `aiRequests`, les événements de sécurité et actions admin dans `auditLogs`.

@@ -1,4 +1,20 @@
+import { parseFileInBrowser } from './clientFileParser.ts';
 import { auth } from './firebase.ts';
+
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+function apiUrl(endpoint: string): string {
+  if (/^https?:\/\//i.test(endpoint)) return endpoint;
+  return API_BASE_URL ? `${API_BASE_URL}${endpoint}` : endpoint;
+}
+
+function isJsonContentType(res: Response): boolean {
+  return (res.headers.get('content-type') || '').toLowerCase().includes('application/json');
+}
+
+function missingBackendMessage(): string {
+  return 'Le serveur backend DOCUMIND AI n’est pas encore connecté à cet hébergement (Cloudflare Pages héberge uniquement l’interface). Déployez le serveur Node.js puis configurez la variable VITE_API_BASE_URL.';
+}
 
 async function getAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
   const user = auth.currentUser;
@@ -14,6 +30,7 @@ async function getAuthHeaders(forceRefresh = false): Promise<Record<string, stri
 function formatHttpErrorMessage(status: number, serverError?: string): string {
   if (serverError) return serverError;
   if (status === 401) return 'Session expirée ou non autorisée. Veuillez vous reconnecter.';
+  if (status === 404 || status === 405) return missingBackendMessage();
   if (status === 413) return 'Le fichier est trop volumineux pour être envoyé (limite recommandée : 8 Mo).';
   if (status === 429) return 'Trop de requêtes en peu de temps. Patientez quelques instants.';
   if (status === 502 || status === 503 || status === 504) {
@@ -25,7 +42,7 @@ function formatHttpErrorMessage(status: number, serverError?: string): string {
 export async function postAiJson<TResponse>(endpoint: string, body: unknown): Promise<TResponse> {
   const send = async (forceRefresh: boolean) => {
     const authHeaders = await getAuthHeaders(forceRefresh);
-    return fetch(endpoint, {
+    return fetch(apiUrl(endpoint), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -38,6 +55,14 @@ export async function postAiJson<TResponse>(endpoint: string, body: unknown): Pr
   let res = await send(false);
   if (res.status === 401 && auth.currentUser) {
     res = await send(true);
+  }
+
+  if (!isJsonContentType(res)) {
+    throw new Error(
+      res.ok || res.status === 404 || res.status === 405
+        ? missingBackendMessage()
+        : formatHttpErrorMessage(res.status),
+    );
   }
 
   const data = (await res.json().catch(() => ({}))) as { error?: string } & TResponse;
@@ -78,21 +103,31 @@ export async function uploadAndExtractFile(file: File): Promise<ExtractedFileRes
     const authHeaders = await getAuthHeaders(forceRefresh);
     const formData = new FormData();
     formData.append('file', file);
-    return fetch('/api/files/extract', {
+    return fetch(apiUrl('/api/files/extract'), {
       method: 'POST',
       headers: authHeaders,
       body: formData,
     });
   };
 
-  let res = await send(false);
-  if (res.status === 401 && auth.currentUser) {
-    res = await send(true);
+  let res: Response | null = null;
+  try {
+    res = await send(false);
+    if (res.status === 401 && auth.currentUser) {
+      res = await send(true);
+    }
+  } catch (err) {
+    // If user is not authenticated, propagate the auth error explicitly
+    if (!auth.currentUser) {
+      throw err;
+    }
+    // Static hosting (e.g., Cloudflare Pages) or unreachable backend: extract locally in browser
+    return parseFileInBrowser(file);
   }
 
-  const contentType = res.headers.get('content-type') || '';
-  if (!contentType.toLowerCase().includes('application/json')) {
-    throw new Error(formatHttpErrorMessage(res.status, 'Réponse invalide du serveur lors de l’analyse du fichier.'));
+  // Cloudflare Pages / static SPA returns HTML 200 or 404/405 for /api/* routes when no backend is wired
+  if (res && (!isJsonContentType(res) || res.status === 404 || res.status === 405)) {
+    return parseFileInBrowser(file);
   }
 
   const raw = (await res.json().catch(() => null)) as
@@ -102,7 +137,7 @@ export async function uploadAndExtractFile(file: File): Promise<ExtractedFileRes
     throw new Error(formatHttpErrorMessage(res.status, raw?.error));
   }
   if (!raw || typeof raw !== 'object') {
-    throw new Error('Réponse incomplète du serveur lors de l’analyse du fichier. Veuillez réessayer.');
+    return parseFileInBrowser(file);
   }
 
   const fileName = typeof raw.fileName === 'string' && raw.fileName.trim() ? raw.fileName : file.name;
@@ -121,7 +156,7 @@ export async function uploadAndExtractFile(file: File): Promise<ExtractedFileRes
         : undefined;
 
   if (!extractedText && !base64Pdf) {
-    throw new Error('Impossible d’extraire le contenu de ce fichier. Vérifiez son format et réessayez.');
+    return parseFileInBrowser(file);
   }
 
   return {
@@ -148,7 +183,7 @@ export async function downloadServerExport(
   options: ServerExportOptions,
 ): Promise<{ blob: Blob; filename: string }> {
   const authHeaders = await getAuthHeaders();
-  const res = await fetch(`/api/export/${format}`, {
+  const res = await fetch(apiUrl(`/api/export/${format}`), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -158,8 +193,16 @@ export async function downloadServerExport(
   });
 
   if (!res.ok) {
+    if (!isJsonContentType(res)) {
+      throw new Error(formatHttpErrorMessage(res.status));
+    }
     const errBody = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(errBody.error || `Impossible d’exporter le fichier en ${format.toUpperCase()}.`);
+  }
+
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    throw new Error(missingBackendMessage());
   }
 
   const disposition = res.headers.get('Content-Disposition') || '';
@@ -177,9 +220,9 @@ export interface PaymentConfigResponse {
 }
 
 export async function fetchPaymentConfig(): Promise<PaymentConfigResponse> {
-  const res = await fetch('/api/payments/config');
-  if (!res.ok) {
-    throw new Error('Impossible de vérifier le statut des paiements.');
+  const res = await fetch(apiUrl('/api/payments/config'));
+  if (!res.ok || !isJsonContentType(res)) {
+    throw new Error(missingBackendMessage());
   }
   return (await res.json()) as PaymentConfigResponse;
 }
@@ -202,7 +245,7 @@ export async function initiatePayment(payload: {
   phone: string;
 }): Promise<InitiatePaymentResponse> {
   const authHeaders = await getAuthHeaders();
-  const res = await fetch('/api/payments/initiate', {
+  const res = await fetch(apiUrl('/api/payments/initiate'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -210,6 +253,10 @@ export async function initiatePayment(payload: {
     },
     body: JSON.stringify(payload),
   });
+
+  if (!isJsonContentType(res)) {
+    throw new Error(missingBackendMessage());
+  }
 
   const data = (await res.json().catch(() => ({}))) as { error?: string } & InitiatePaymentResponse;
   if (!res.ok) {
@@ -228,8 +275,8 @@ export interface AiStatusResponse {
 
 export async function fetchAiStatus(): Promise<AiStatusResponse> {
   const authHeaders = await getAuthHeaders();
-  const res = await fetch('/api/ai/status', { headers: authHeaders });
-  if (!res.ok) {
+  const res = await fetch(apiUrl('/api/ai/status'), { headers: authHeaders });
+  if (!res.ok || !isJsonContentType(res)) {
     throw new Error('Impossible de récupérer le statut du fournisseur IA.');
   }
   return (await res.json()) as AiStatusResponse;
