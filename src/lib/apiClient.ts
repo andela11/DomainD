@@ -4,7 +4,9 @@ import { auth } from './firebase.ts';
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '')
   .trim()
   .replace(/\/+$/, '')
-  .replace(/\/api$/i, '');
+  .replace(/\/api$/i, '')
+  // Sans schéma, fetch traiterait le domaine comme un chemin relatif du frontend.
+  .replace(/^(?=[^/])(?!https?:\/\/)/i, 'https://');
 
 export function getApiBaseUrl(): string {
   return API_BASE_URL;

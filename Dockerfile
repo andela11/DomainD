@@ -4,7 +4,7 @@ WORKDIR /app
 
 # Install dependencies (including tsx used by npm start)
 COPY package*.json ./
-RUN npm install --include=dev
+RUN npm install --include=dev --legacy-peer-deps
 
 # Copy backend source and Firebase public config
 COPY server.ts tsconfig.json firebase-applet-config.json ./
