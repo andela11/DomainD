@@ -78,19 +78,8 @@ export function PricingPage({ onNavigate, embedded = false }: PricingPageProps) 
         phone,
       });
 
-      // Record honest pending transaction & subscription request
-      await Promise.all([
-        createPendingPayment({
-          ownerId: user.uid,
-          userEmail: user.email || '',
-          txRef: init.txRef,
-          provider: init.provider,
-          method: paymentPreference,
-          planId: selectedPlan,
-          billingCycle: billing,
-          amountFcfa: init.amountFcfa,
-          phone,
-        }),
+      // Only record pending payment client-side if the server did not already persist payments/{txRef}
+      const writes: Array<Promise<unknown>> = [
         createSubscriptionRequest({
           ownerId: user.uid,
           userEmail: user.email || '',
@@ -99,7 +88,23 @@ export function PricingPage({ onNavigate, embedded = false }: PricingPageProps) 
           paymentPreference,
           phone,
         }),
-      ]);
+      ];
+      if (!init.persisted) {
+        writes.push(
+          createPendingPayment({
+            ownerId: user.uid,
+            userEmail: user.email || '',
+            txRef: init.txRef,
+            provider: init.provider,
+            method: paymentPreference,
+            planId: selectedPlan,
+            billingCycle: billing,
+            amountFcfa: init.amountFcfa,
+            phone,
+          }),
+        );
+      }
+      await Promise.all(writes);
 
       if (init.configured && init.paymentUrl) {
         setFeedback({

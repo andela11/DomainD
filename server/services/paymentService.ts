@@ -59,10 +59,39 @@ export function getPaymentGatewayStatus(): PaymentGatewayStatus {
   };
 }
 
-export function createTransactionReference(userId: string, planId: PaymentPlanId): string {
+export function createTransactionReference(
+  userId: string,
+  planId: PaymentPlanId,
+  billingCycle: BillingCycle = 'monthly',
+): string {
   const shortUid = userId.slice(0, 6).toUpperCase();
+  const cycleTag = billingCycle === 'annual' ? 'A' : 'M';
   const nonce = crypto.randomBytes(6).toString('hex').toUpperCase();
-  return `DM-${planId.toUpperCase()}-${shortUid}-${nonce}`;
+  return `DM-${planId.toUpperCase()}-${cycleTag}-${shortUid}-${nonce}`;
+}
+
+export function parseTransactionReference(txRef: string): {
+  planId?: PaymentPlanId;
+  billingCycle?: BillingCycle;
+  shortUid?: string;
+} {
+  const normalized = txRef.trim().toUpperCase();
+  const modern = normalized.match(/^DM-(PERSONAL|PRO|BUSINESS)-(M|A)-([A-Z0-9]{6})-[A-F0-9]{12}$/);
+  if (modern) {
+    return {
+      planId: modern[1].toLowerCase() as PaymentPlanId,
+      billingCycle: modern[2] === 'A' ? 'annual' : 'monthly',
+      shortUid: modern[3],
+    };
+  }
+  const legacy = normalized.match(/^DM-(PERSONAL|PRO|BUSINESS)-([A-Z0-9]{6})-[A-F0-9]{12}$/);
+  if (legacy) {
+    return {
+      planId: legacy[1].toLowerCase() as PaymentPlanId,
+      shortUid: legacy[2],
+    };
+  }
+  return {};
 }
 
 export interface InitiatePaymentResult {
@@ -83,10 +112,14 @@ export async function initiateCameroonPayment(params: {
   billingCycle: BillingCycle;
   method: PaymentMethod;
   phone: string;
+  overrideAmountFcfa?: number;
 }): Promise<InitiatePaymentResult> {
   const gateway = getPaymentGatewayStatus();
-  const amountFcfa = CANONICAL_PRICES_FCFA[params.planId][params.billingCycle];
-  const txRef = createTransactionReference(params.userId, params.planId);
+  const amountFcfa =
+    params.overrideAmountFcfa && Number.isInteger(params.overrideAmountFcfa) && params.overrideAmountFcfa > 0
+      ? params.overrideAmountFcfa
+      : CANONICAL_PRICES_FCFA[params.planId][params.billingCycle];
+  const txRef = createTransactionReference(params.userId, params.planId, params.billingCycle);
 
   if (!gateway.configured) {
     return {
@@ -100,7 +133,8 @@ export async function initiateCameroonPayment(params: {
     };
   }
 
-  const appUrl = (process.env.APP_URL || '').replace(/\/$/, '');
+  const frontendUrl = (process.env.FRONTEND_URL || process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  const backendUrl = (process.env.API_PUBLIC_URL || process.env.APP_URL || '').trim().replace(/\/+$/, '');
 
   if (gateway.provider === 'cinetpay') {
     const resp = await fetch('https://api-checkout.cinetpay.com/v2/payment', {
@@ -113,8 +147,8 @@ export async function initiateCameroonPayment(params: {
         amount: amountFcfa,
         currency: 'XAF',
         description: `Abonnement DOCUMIND AI — ${params.planId.toUpperCase()} (${params.billingCycle})`,
-        notify_url: `${appUrl}/api/payments/webhook`,
-        return_url: `${appUrl}/#/profile`,
+        notify_url: `${backendUrl}/api/payments/webhook`,
+        return_url: `${frontendUrl}/#/profile`,
         channels: params.method === 'card' ? 'CREDIT_CARD' : 'MOBILE_MONEY',
         customer_email: params.userEmail,
         customer_phone_number: params.phone || undefined,
@@ -147,9 +181,16 @@ export async function initiateCameroonPayment(params: {
       tx_ref: txRef,
       amount: amountFcfa,
       currency: 'XAF',
-      redirect_url: `${appUrl}/#/profile`,
+      redirect_url: `${frontendUrl}/#/profile`,
       payment_options: params.method === 'card' ? 'card' : 'mobilemoneyfranco',
       customer: { email: params.userEmail, phonenumber: params.phone || undefined },
+      meta: {
+        userId: params.userId,
+        userEmail: params.userEmail,
+        planId: params.planId,
+        billingCycle: params.billingCycle,
+        method: params.method,
+      },
       customizations: {
         title: 'DOCUMIND AI',
         description: `Abonnement ${params.planId.toUpperCase()} (${params.billingCycle})`,
@@ -208,4 +249,340 @@ export function verifyWebhookSignature(params: {
     return { valid: false, provider: 'cinetpay', reason: 'Signature HMAC CinetPay invalide.' };
   }
   return { valid: true, provider: 'cinetpay' };
+}
+
+export interface FlutterwaveTransactionCheck {
+  verified: boolean;
+  transientError?: boolean;
+  provider: 'flutterwave';
+  normalizedStatus: 'succeeded' | 'failed' | 'pending';
+  rawStatus: string;
+  transactionId?: string;
+  txRef: string;
+  amount: number;
+  expectedAmountFcfa?: number;
+  currency: string;
+  planId?: PaymentPlanId;
+  billingCycle?: BillingCycle;
+  method?: PaymentMethod;
+  userId?: string;
+  customerEmail?: string;
+  reason?: string;
+}
+
+interface FlutterwaveVerifyApiPayload {
+  status?: string;
+  message?: string;
+  data?: {
+    id?: number | string;
+    tx_ref?: string;
+    status?: string;
+    amount?: number | string;
+    currency?: string;
+    customer?: { email?: string };
+    meta?: {
+      userId?: string;
+      userEmail?: string;
+      planId?: string;
+      billingCycle?: string;
+      method?: string;
+    };
+  };
+}
+
+function isValidPlanId(val: unknown): val is PaymentPlanId {
+  return val === 'personal' || val === 'pro' || val === 'business';
+}
+
+function isValidBillingCycle(val: unknown): val is BillingCycle {
+  return val === 'monthly' || val === 'annual';
+}
+
+/**
+ * Verifies a Flutterwave v3 transaction directly against Flutterwave's servers.
+ * Never trusts webhook or client query parameters alone.
+ */
+export async function verifyFlutterwaveTransaction(params: {
+  transactionId?: string | number;
+  txRef?: string;
+  expectedUserId?: string;
+  expectedUserEmail?: string;
+  expectedPlanId?: PaymentPlanId;
+  expectedBillingCycle?: BillingCycle;
+  overrideExpectedAmountFcfa?: number;
+}): Promise<FlutterwaveTransactionCheck> {
+  const secretKey = process.env.FLUTTERWAVE_SECRET_KEY || '';
+  const txRefFallback = (params.txRef || '').trim();
+
+  if (!secretKey) {
+    return {
+      verified: false,
+      transientError: false,
+      provider: 'flutterwave',
+      normalizedStatus: 'pending',
+      rawStatus: 'unconfigured',
+      txRef: txRefFallback,
+      amount: 0,
+      currency: '',
+      reason: 'FLUTTERWAVE_SECRET_KEY manquante côté serveur.',
+    };
+  }
+
+  const rawId = params.transactionId !== undefined ? String(params.transactionId).trim() : '';
+  const safeId = /^\d+$/.test(rawId) ? rawId : '';
+  if (!safeId && !txRefFallback) {
+    return {
+      verified: false,
+      provider: 'flutterwave',
+      normalizedStatus: 'failed',
+      rawStatus: 'missing_identifier',
+      txRef: '',
+      amount: 0,
+      currency: '',
+      reason: 'Identifiant de transaction ou tx_ref manquant.',
+    };
+  }
+
+  const url = safeId
+    ? `https://api.flutterwave.com/v3/transactions/${encodeURIComponent(safeId)}/verify`
+    : `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(txRefFallback)}`;
+
+  let resp: Response;
+  try {
+    resp = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(12_000),
+    });
+  } catch (err) {
+    return {
+      verified: false,
+      transientError: true,
+      provider: 'flutterwave',
+      normalizedStatus: 'pending',
+      rawStatus: 'network_error',
+      transactionId: safeId || undefined,
+      txRef: txRefFallback,
+      amount: 0,
+      currency: '',
+      reason: err instanceof Error ? `Erreur réseau Flutterwave : ${err.message}` : 'Erreur réseau Flutterwave.',
+    };
+  }
+
+  if (resp.status >= 500 || resp.status === 429) {
+    return {
+      verified: false,
+      transientError: true,
+      provider: 'flutterwave',
+      normalizedStatus: 'pending',
+      rawStatus: `http_${resp.status}`,
+      transactionId: safeId || undefined,
+      txRef: txRefFallback,
+      amount: 0,
+      currency: '',
+      reason: `API Flutterwave temporairement indisponible (HTTP ${resp.status}).`,
+    };
+  }
+
+  const payload = (await resp.json().catch(() => null)) as FlutterwaveVerifyApiPayload | null;
+  if (!resp.ok || !payload || payload.status !== 'success' || !payload.data) {
+    return {
+      verified: false,
+      provider: 'flutterwave',
+      normalizedStatus: 'failed',
+      rawStatus: payload?.status || `http_${resp.status}`,
+      transactionId: safeId || undefined,
+      txRef: txRefFallback,
+      amount: 0,
+      currency: '',
+      reason: payload?.message || 'Transaction introuvable ou refusée par Flutterwave.',
+    };
+  }
+
+  const data = payload.data;
+  const returnedId = data.id !== undefined ? String(data.id) : safeId || undefined;
+  const returnedTxRef = String(data.tx_ref || '').trim();
+  const rawStatus = String(data.status || '').trim().toLowerCase();
+  const amount = Number(data.amount ?? 0);
+  const currency = String(data.currency || '').trim().toUpperCase();
+  const customerEmail = String(data.customer?.email || '').trim().toLowerCase();
+  const metaUserId = typeof data.meta?.userId === 'string' ? data.meta.userId.trim() : undefined;
+
+  const parsedRef = parseTransactionReference(returnedTxRef || txRefFallback);
+  const planId = isValidPlanId(data.meta?.planId) ? data.meta!.planId : parsedRef.planId;
+  const billingCycle = isValidBillingCycle(data.meta?.billingCycle)
+    ? data.meta!.billingCycle
+    : parsedRef.billingCycle;
+  const method: PaymentMethod | undefined =
+    data.meta?.method === 'mtn_momo' ||
+    data.meta?.method === 'orange_money' ||
+    data.meta?.method === 'card'
+      ? data.meta.method
+      : undefined;
+
+  // Identity & reference checks
+  if (safeId && returnedId && returnedId !== safeId) {
+    return {
+      verified: false,
+      provider: 'flutterwave',
+      normalizedStatus: 'failed',
+      rawStatus,
+      transactionId: returnedId,
+      txRef: returnedTxRef,
+      amount,
+      currency,
+      reason: 'Identifiant de transaction Flutterwave incohérent.',
+    };
+  }
+
+  if (txRefFallback && returnedTxRef && returnedTxRef !== txRefFallback) {
+    return {
+      verified: false,
+      provider: 'flutterwave',
+      normalizedStatus: 'failed',
+      rawStatus,
+      transactionId: returnedId,
+      txRef: returnedTxRef,
+      amount,
+      currency,
+      reason: 'Référence tx_ref incohérente avec Flutterwave.',
+    };
+  }
+
+  if (params.expectedUserId) {
+    const uidMatchesMeta = Boolean(metaUserId && metaUserId === params.expectedUserId);
+    const uidMatchesRef = Boolean(
+      parsedRef.shortUid && parsedRef.shortUid === params.expectedUserId.slice(0, 6).toUpperCase(),
+    );
+    const emailMatches = Boolean(
+      params.expectedUserEmail &&
+        customerEmail &&
+        customerEmail === params.expectedUserEmail.trim().toLowerCase(),
+    );
+    if (!uidMatchesMeta && !(uidMatchesRef && emailMatches)) {
+      return {
+        verified: false,
+        provider: 'flutterwave',
+        normalizedStatus: 'failed',
+        rawStatus,
+        transactionId: returnedId,
+        txRef: returnedTxRef,
+        amount,
+        currency,
+        reason: 'Cette transaction ne correspond pas à votre compte utilisateur.',
+      };
+    }
+  }
+
+  if (params.expectedPlanId && planId && planId !== params.expectedPlanId) {
+    return {
+      verified: false,
+      provider: 'flutterwave',
+      normalizedStatus: 'failed',
+      rawStatus,
+      transactionId: returnedId,
+      txRef: returnedTxRef,
+      amount,
+      currency,
+      planId,
+      billingCycle,
+      reason: 'Forfait retourné incohérent avec la demande.',
+    };
+  }
+
+  if (params.expectedBillingCycle && billingCycle && billingCycle !== params.expectedBillingCycle) {
+    return {
+      verified: false,
+      provider: 'flutterwave',
+      normalizedStatus: 'failed',
+      rawStatus,
+      transactionId: returnedId,
+      txRef: returnedTxRef,
+      amount,
+      currency,
+      planId,
+      billingCycle,
+      reason: 'Cycle de facturation incohérent avec la demande.',
+    };
+  }
+
+  const normalizedStatus: 'succeeded' | 'failed' | 'pending' =
+    rawStatus === 'successful'
+      ? 'succeeded'
+      : rawStatus === 'failed' || rawStatus === 'cancelled'
+        ? 'failed'
+        : 'pending';
+
+  const expectedAmountFcfa =
+    params.overrideExpectedAmountFcfa &&
+    Number.isInteger(params.overrideExpectedAmountFcfa) &&
+    params.overrideExpectedAmountFcfa > 0
+      ? params.overrideExpectedAmountFcfa
+      : planId && billingCycle
+        ? CANONICAL_PRICES_FCFA[planId][billingCycle]
+        : undefined;
+
+  if (normalizedStatus === 'succeeded') {
+    if (currency !== 'XAF') {
+      return {
+        verified: false,
+        provider: 'flutterwave',
+        normalizedStatus: 'failed',
+        rawStatus,
+        transactionId: returnedId,
+        txRef: returnedTxRef,
+        amount,
+        expectedAmountFcfa,
+        currency,
+        planId,
+        billingCycle,
+        method,
+        userId: metaUserId,
+        customerEmail,
+        reason: `Devise invalide (${currency || 'absente'}) : XAF requis.`,
+      };
+    }
+    if (!Number.isFinite(amount) || expectedAmountFcfa === undefined || amount < expectedAmountFcfa) {
+      return {
+        verified: false,
+        provider: 'flutterwave',
+        normalizedStatus: 'failed',
+        rawStatus,
+        transactionId: returnedId,
+        txRef: returnedTxRef,
+        amount,
+        expectedAmountFcfa,
+        currency,
+        planId,
+        billingCycle,
+        method,
+        userId: metaUserId,
+        customerEmail,
+        reason:
+          expectedAmountFcfa === undefined
+            ? 'Impossible de déterminer le montant attendu pour cette transaction.'
+            : `Montant insuffisant (${amount} XAF reçus, ${expectedAmountFcfa} XAF attendus).`,
+      };
+    }
+  }
+
+  return {
+    verified: true,
+    provider: 'flutterwave',
+    normalizedStatus,
+    rawStatus,
+    transactionId: returnedId,
+    txRef: returnedTxRef,
+    amount,
+    expectedAmountFcfa,
+    currency,
+    planId,
+    billingCycle,
+    method,
+    userId: metaUserId,
+    customerEmail,
+  };
 }

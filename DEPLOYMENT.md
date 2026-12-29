@@ -19,7 +19,11 @@ Copiez `.env.example` vers `.env` (ne jamais commiter `.env`) :
 | `GEMINI_API_KEY` | Clé serveur du fournisseur IA (jamais exposée côté navigateur). |
 | `AI_PROVIDER` | Identifiant du fournisseur IA (`gemini` par défaut). |
 | `AI_MODEL` | Modèle utilisé (`gemini-helium` par défaut). |
-| `APP_URL` | URL publique HTTPS de l'application. |
+| `APP_URL` / `FRONTEND_URL` | URL publique HTTPS du frontend (utilisée pour CORS et la redirection après paiement). |
+| `API_PUBLIC_URL` | URL publique HTTPS du backend API (utilisée pour les webhooks de paiement `notify_url`). |
+| `CORS_ORIGINS` | Liste des origines frontend autorisées, séparées par des virgules. |
+| `VITE_API_BASE_URL` | Variable build frontend (Cloudflare) pointant vers l'URL publique du backend (`https://...`, sans `/api`). |
+| `SERVE_STATIC` | `false` sur un hébergement API seul (Render/Railway/Cloud Run) ; `true` en mode tout-en-un. |
 | `PAYMENT_PROVIDER` | `cinetpay` ou `flutterwave` (laisser vide tant que le compte marchand n'est pas validé). |
 | `CINETPAY_API_KEY`, `CINETPAY_SITE_ID`, `CINETPAY_SECRET_KEY` | Identifiants CinetPay (MTN MoMo & Orange Money Cameroun). |
 | `FLUTTERWAVE_SECRET_KEY`, `FLUTTERWAVE_WEBHOOK_HASH` | Identifiants Flutterwave (Mobile Money & Cartes). |
@@ -51,10 +55,10 @@ Pour changer de fournisseur IA, implémentez `AIProvider` dans un nouveau fichie
 ## 5. Configuration des paiements Cameroun (MTN MoMo, Orange Money, Cartes)
 
 1. Ouvrez un compte marchand vérifié chez **CinetPay** ou **Flutterwave**.
-2. Renseignez les clés correspondantes dans les secrets serveur (`Settings > Secrets`).
-3. Configurez l'URL de webhook HTTPS pointant vers :
-   `https://<votre-domaine>/api/payments/webhook`
-4. L'application vérifie systématiquement la signature HMAC (`crypto.timingSafeEqual`) et ne valide **jamais** un paiement sans confirmation réelle du prestataire.
+2. Renseignez les clés correspondantes dans les secrets serveur (`Settings > Secrets` ou variables d'environnement Render/Railway/Cloud Run).
+3. Configurez l'URL de webhook HTTPS pointant vers votre **backend** :
+   `https://<votre-backend>/api/payments/webhook`
+4. L'application vérifie systématiquement la signature (`crypto.timingSafeEqual`) et ne valide **jamais** un paiement sans confirmation réelle du prestataire.
 
 Tant que ces variables sont vides, le module affiche explicitement : **« Passerelle de paiement en attente de configuration »** et enregistre uniquement les demandes de forfait en statut `pending`.
 
@@ -66,16 +70,34 @@ Le schéma complet des 14 entités (`users`, `user_profiles`, `plans`, `subscrip
 psql -h "$PG_HOST" -U "$PG_USER" -d "$PG_DATABASE" -f docs/postgres-schema.sql
 ```
 
-## 7. Déploiement, HTTPS, sauvegardes et journalisation
+## 7. Déploiement du backend et connexion avec Cloudflare
 
-- **Frontend / Backend (hébergement unifié)** : Déploiement sur Cloud Run, Render, Fly.io ou VPS Nginx avec certificat TLS/HTTPS (Let's Encrypt).
-- **Cloudflare Pages (frontend statique) + Backend Node.js séparé** :
-  - Cloudflare Pages ne sert que les fichiers statiques (`dist/`) : l'importation locale des fichiers (PDF, DOCX, TXT, MD, CSV, JSON) fonctionne directement dans le navigateur, mais les routes `/api/ai/*`, `/api/export/*` et `/api/payments/*` nécessitent le serveur Node.js (`server.ts`).
-  - Déployez le serveur Node.js (`npm run start`) sur Render, Railway, Fly.io ou Cloud Run, puis configurez `CORS_ORIGINS="https://votre-site.pages.dev,https://votre-domaine.com"` côté backend et `VITE_API_BASE_URL="https://votre-backend-api.com"` côté Cloudflare Pages avant de relancer le build frontend.
-- **Domaine personnalisé** : Pointer un enregistrement `CNAME` / `A` vers l'hébergeur et ajouter le domaine aux domaines autorisés Firebase Authentication.
-- **Sauvegardes** : Activer les exports quotidiens programmés Firestore (ou `pg_dump` chiffré quotidien vers S3/GCS avec rétention 30 jours).
-- **Journalisation** : Les appels IA sont tracés dans `aiRequests`, les événements de sécurité et actions admin dans `auditLogs`.
-- **Éléments nécessitant une configuration externe** :
-  1. Activation du fournisseur *Email/Password* dans Firebase Authentication (si désiré en plus de Google).
-  2. Compte marchand **CinetPay** ou **Flutterwave** pour activer les paiements temps réel MTN MoMo / Orange Money / Cartes.
-  3. Passage optionnel vers un projet GCP/PostgreSQL géré par votre équipe pour activer les écritures IAM `firebase-admin` côté serveur sur la base de données et les webhooks automatisés.
+Cloudflare Workers Static Assets héberge uniquement l'interface statique (`dist/`). Le backend Node.js (`server.ts`) doit être déployé sur l'une des plateformes suivantes (les fichiers `render.yaml`, `railway.json`, `Dockerfile` et `.dockerignore` sont déjà prêts) :
+
+- **Option A — Render.com (plus simple, gratuit pour démarrer)** :
+  1. Connectez votre dépôt GitHub dans Render → **New > Blueprint** (détecte automatiquement `render.yaml`).
+  2. Renseignez les secrets : `GEMINI_API_KEY`, `APP_URL`, `CORS_ORIGINS`, `API_PUBLIC_URL`, `FLUTTERWAVE_SECRET_KEY`, `FLUTTERWAVE_WEBHOOK_HASH`.
+  3. Récupérez l'URL générée (ex. `https://documind-ai-api.onrender.com`).
+- **Option B — Railway** :
+  1. **New Project > Deploy from GitHub Repo** (détecte automatiquement `railway.json` et `Dockerfile`).
+  2. Ajoutez les mêmes variables d'environnement puis générez un domaine public HTTPS.
+- **Option C — Google Cloud Run** :
+  1. Déployez directement depuis le dépôt GitHub avec le `Dockerfile` fourni (région recommandée : `europe-west1` ou `europe-west2`).
+  2. Configurez les variables d'environnement / secrets (port `3000`, `SERVE_STATIC=false`).
+
+### Relier le Frontend (Cloudflare) au Backend
+
+1. **Côté Backend** : définissez :
+   - `APP_URL="https://votre-domaine-frontend.com"` (ou votre URL `*.workers.dev`)
+   - `CORS_ORIGINS="https://votre-domaine-frontend.com,https://votre-site.workers.dev"`
+   - `API_PUBLIC_URL="https://votre-backend.onrender.com"`
+2. **Côté Cloudflare (build du frontend)** : ajoutez la variable d'environnement de build :
+   - `VITE_API_BASE_URL="https://votre-backend.onrender.com"` (sans slash final ni `/api`)
+   - Relancez un déploiement Cloudflare pour que Vite injecte l'URL dans le bundle.
+3. **Vérification rapide** : ouvrez `https://votre-backend.onrender.com/api/health` dans un navigateur — vous devez obtenir `{"ok":true,"service":"documind-api",...}`.
+4. **Domaine personnalisé** : ajoutez le domaine frontend aux domaines autorisés dans Firebase Authentication.
+5. **Sauvegardes & journalisation** : activez les exports quotidiens Firestore (ou `pg_dump` chiffré). Les appels IA sont tracés dans `aiRequests` et les événements admin dans `auditLogs`.
+
+### Éléments nécessitant une configuration externe
+1. Compte marchand **Flutterwave** (ou CinetPay) pour activer les paiements temps réel MTN MoMo / Orange Money / Cartes.
+2. Compte de service Firebase (`FIREBASE_SERVICE_ACCOUNT_JSON` côté backend) pour activer les écritures sécurisées `firebase-admin` (activation automatique des abonnements via webhook et vérification serveur des quotas).

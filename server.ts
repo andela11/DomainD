@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import fs from 'fs';
 import multer from 'multer';
 import path from 'path';
 import { z } from 'zod';
@@ -23,8 +24,16 @@ import { parseUploadedFile } from './server/services/fileParser.ts';
 import {
   getPaymentGatewayStatus,
   initiateCameroonPayment,
+  parseTransactionReference,
+  verifyFlutterwaveTransaction,
   verifyWebhookSignature,
 } from './server/services/paymentService.ts';
+import { isFirestorePermissionDenied } from './server/services/firebaseAdminDb.ts';
+import {
+  getDynamicPlanPriceFcfa,
+  processVerifiedPayment,
+  recordPendingPayment,
+} from './server/services/subscriptionService.ts';
 
 interface RawBodyRequest extends Request {
   rawBody?: string;
@@ -39,6 +48,7 @@ app.use(securityHeaders);
 const allowedOrigins = new Set(
   [
     process.env.APP_URL || '',
+    process.env.FRONTEND_URL || '',
     ...(process.env.CORS_ORIGINS || '').split(','),
   ]
     .map((o) => o.trim().replace(/\/+$/, ''))
@@ -51,11 +61,12 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+    res.setHeader('Access-Control-Max-Age', '86400');
   }
   if (req.method === 'OPTIONS') {
-    res.status(204).end();
+    res.status(origin && allowedOrigins.has(origin) ? 204 : 403).end();
     return;
   }
   next();
@@ -89,6 +100,15 @@ const paymentRateLimiter = createRateLimiter({
   windowMs: 60_000,
   maxRequests: 15,
   message: 'Trop de tentatives de paiement. Veuillez patienter une minute.',
+});
+
+// Separate bucket with higher allowance so legitimate Flutterwave webhook bursts & retries
+// are never blocked by user checkout attempts sharing the same IP.
+const webhookRateLimiter = createRateLimiter({
+  name: 'payment_webhook',
+  windowMs: 60_000,
+  maxRequests: 120,
+  message: 'Limite temporaire de notifications webhook atteinte. Veuillez réessayer.',
 });
 
 const upload = multer({
@@ -159,9 +179,18 @@ function handleApiError(res: Response, err: unknown, fallbackMessage: string): v
   res.status(status).json({ error: friendlyMessage });
 }
 
-// Health endpoint (non-sensitive)
+// Health endpoint (non-sensitive readiness metadata only)
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, service: 'documind-api' });
+  const payment = getPaymentGatewayStatus();
+  res.json({
+    ok: true,
+    service: 'documind-api',
+    mode: process.env.SERVE_STATIC === 'false' ? 'api-only' : 'hybrid',
+    aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    paymentConfigured: payment.configured,
+    paymentProvider: payment.provider,
+    corsConfigured: allowedOrigins.size > 0,
+  });
 });
 
 // Centralized AI provider status (non-secret metadata only)
@@ -264,6 +293,18 @@ app.post(
       return;
     }
     try {
+      let overrideAmountFcfa: number | undefined;
+      try {
+        overrideAmountFcfa = await getDynamicPlanPriceFcfa(
+          parsed.data.planId,
+          parsed.data.billingCycle,
+        );
+      } catch (priceErr) {
+        if (!isFirestorePermissionDenied(priceErr)) {
+          console.warn('Dynamic plan price lookup skipped:', priceErr instanceof Error ? priceErr.message : priceErr);
+        }
+      }
+
       const result = await initiateCameroonPayment({
         userId: req.user!.uid,
         userEmail: req.user!.email || '',
@@ -271,15 +312,170 @@ app.post(
         billingCycle: parsed.data.billingCycle,
         method: parsed.data.method,
         phone: parsed.data.phone,
+        overrideAmountFcfa,
       });
-      res.json(result);
+
+      let persisted = false;
+      try {
+        await recordPendingPayment({
+          ownerId: req.user!.uid,
+          userEmail: req.user!.email || '',
+          txRef: result.txRef,
+          provider: result.provider,
+          method: parsed.data.method,
+          planId: parsed.data.planId,
+          billingCycle: parsed.data.billingCycle,
+          amountFcfa: result.amountFcfa,
+          phone: parsed.data.phone,
+        });
+        persisted = true;
+      } catch (dbErr) {
+        console.warn(
+          'DOCUMIND could not persist pending payment server-side:',
+          dbErr instanceof Error ? dbErr.message : dbErr,
+        );
+      }
+
+      res.json({ ...result, persisted });
     } catch (err) {
       handleApiError(res, err, 'Impossible d’initialiser la transaction de paiement.');
     }
   },
 );
 
-app.post('/api/payments/webhook', paymentRateLimiter, (req: RawBodyRequest, res: Response) => {
+const verifyPaymentSchema = z.object({
+  txRef: z.string().min(4).max(120).optional(),
+  transactionId: z.union([z.string(), z.number()]).optional(),
+});
+
+app.post(
+  '/api/payments/verify',
+  requireFirebaseAuth,
+  paymentRateLimiter,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const parsed = verifyPaymentSchema.safeParse(req.body);
+    if (!parsed.success || (!parsed.data.txRef && parsed.data.transactionId === undefined)) {
+      res.status(400).json({ error: 'Paramètres de vérification de paiement invalides.' });
+      return;
+    }
+
+    const gateway = getPaymentGatewayStatus();
+    if (!gateway.configured || gateway.provider !== 'flutterwave') {
+      res.status(503).json({
+        verified: false,
+        persisted: false,
+        activated: false,
+        error: 'Vérification Flutterwave indisponible : passerelle non configurée côté serveur.',
+      });
+      return;
+    }
+
+    let overrideExpectedAmountFcfa: number | undefined;
+    if (parsed.data.txRef) {
+      const refMeta = parseTransactionReference(parsed.data.txRef);
+      if (refMeta.planId && refMeta.billingCycle) {
+        try {
+          overrideExpectedAmountFcfa = await getDynamicPlanPriceFcfa(
+            refMeta.planId,
+            refMeta.billingCycle,
+          );
+        } catch {
+          // Fall back to built-in canonical pricing
+        }
+      }
+    }
+
+    const check = await verifyFlutterwaveTransaction({
+      transactionId: parsed.data.transactionId,
+      txRef: parsed.data.txRef,
+      expectedUserId: req.user!.uid,
+      expectedUserEmail: req.user!.email,
+      overrideExpectedAmountFcfa,
+    });
+
+    if (check.transientError) {
+      res.status(502).json({
+        verified: false,
+        persisted: false,
+        activated: false,
+        status: 'pending',
+        error: check.reason || 'Impossible de contacter Flutterwave pour le moment.',
+      });
+      return;
+    }
+
+    if (!check.verified) {
+      res.json({
+        verified: false,
+        persisted: false,
+        activated: false,
+        provider: check.provider,
+        status: check.normalizedStatus,
+        rawStatus: check.rawStatus,
+        txRef: check.txRef,
+        transactionId: check.transactionId,
+        amountFcfa: check.amount,
+        currency: check.currency,
+        reason: check.reason,
+      });
+      return;
+    }
+
+    try {
+      const processed = await processVerifiedPayment({
+        provider: 'flutterwave',
+        normalizedStatus: check.normalizedStatus,
+        txRef: check.txRef,
+        transactionId: check.transactionId,
+        amountFcfa: check.amount,
+        currency: check.currency,
+        planId: check.planId,
+        billingCycle: check.billingCycle,
+        userId: check.userId || req.user!.uid,
+        userEmail: check.customerEmail || req.user!.email,
+        method: check.method,
+        source: 'verify_endpoint',
+      });
+
+      res.json({
+        verified: true,
+        persisted: processed.persisted,
+        activated: processed.activated,
+        alreadyProcessed: processed.alreadyProcessed,
+        provider: check.provider,
+        status: processed.status,
+        rawStatus: check.rawStatus,
+        txRef: processed.txRef,
+        transactionId: check.transactionId,
+        amountFcfa: check.amount,
+        currency: check.currency,
+        planId: check.planId,
+        billingCycle: check.billingCycle,
+        expiresAt: processed.expiresAt,
+        reason: processed.reason,
+      });
+    } catch (dbErr) {
+      const permissionDenied = isFirestorePermissionDenied(dbErr);
+      console.error('DOCUMIND verify persistence error:', dbErr instanceof Error ? dbErr.message : dbErr);
+      res.status(permissionDenied ? 503 : 500).json({
+        verified: true,
+        persisted: false,
+        activated: false,
+        provider: check.provider,
+        status: check.normalizedStatus,
+        txRef: check.txRef,
+        transactionId: check.transactionId,
+        amountFcfa: check.amount,
+        currency: check.currency,
+        note: permissionDenied
+          ? 'Paiement vérifié auprès de Flutterwave, mais le compte serveur n’a pas encore le rôle IAM roles/datastore.user sur Firestore.'
+          : 'Paiement vérifié auprès de Flutterwave, mais l’enregistrement Firestore a échoué temporairement.',
+      });
+    }
+  },
+);
+
+app.post('/api/payments/webhook', webhookRateLimiter, async (req: RawBodyRequest, res: Response) => {
   const verification = verifyWebhookSignature({
     rawBody: req.rawBody || JSON.stringify(req.body || {}),
     headers: req.headers,
@@ -293,18 +489,144 @@ app.post('/api/payments/webhook', paymentRateLimiter, (req: RawBodyRequest, res:
     return;
   }
 
-  // Signature verified. Full automated DB subscription activation requires a server-side DB backend
-  // (service-account Firestore or PostgreSQL — see DEPLOYMENT.md).
-  console.info('DOCUMIND verified payment webhook received:', {
-    provider: verification.provider,
-    receivedAt: new Date().toISOString(),
+  if (verification.provider !== 'flutterwave') {
+    console.info('DOCUMIND verified payment webhook received:', {
+      provider: verification.provider,
+      receivedAt: new Date().toISOString(),
+    });
+    res.json({
+      received: true,
+      verified: true,
+      persisted: false,
+      activated: false,
+      provider: verification.provider,
+      note: 'Notification authentifiée reçue.',
+    });
+    return;
+  }
+
+  const webhookData = (req.body as {
+    event?: string;
+    data?: { id?: number | string; tx_ref?: string; status?: string };
+  }) || {};
+
+  const txId = webhookData.data?.id;
+  const txRef = typeof webhookData.data?.tx_ref === 'string' ? webhookData.data.tx_ref.trim() : '';
+
+  if (txId === undefined && !txRef) {
+    res.status(400).json({
+      received: false,
+      error: 'Payload webhook Flutterwave incomplet (id et tx_ref absents).',
+    });
+    return;
+  }
+
+  let overrideExpectedAmountFcfa: number | undefined;
+  if (txRef) {
+    const refMeta = parseTransactionReference(txRef);
+    if (refMeta.planId && refMeta.billingCycle) {
+      try {
+        overrideExpectedAmountFcfa = await getDynamicPlanPriceFcfa(
+          refMeta.planId,
+          refMeta.billingCycle,
+        );
+      } catch {
+        // Fall back to built-in canonical pricing
+      }
+    }
+  }
+
+  const check = await verifyFlutterwaveTransaction({
+    transactionId: txId,
+    txRef,
+    overrideExpectedAmountFcfa,
   });
-  res.json({
-    received: true,
-    verified: true,
-    provider: verification.provider,
-    note: 'Notification authentifiée reçue.',
-  });
+
+  // Return 502 on transient Flutterwave API outages so Flutterwave retries automatically
+  if (check.transientError) {
+    console.warn('DOCUMIND webhook verification deferred (transient error):', {
+      txRef,
+      txId,
+      reason: check.reason,
+    });
+    res.status(502).json({
+      received: false,
+      error: check.reason || 'Vérification temporairement indisponible.',
+    });
+    return;
+  }
+
+  if (!check.verified) {
+    console.warn('DOCUMIND webhook rejected after Flutterwave verification:', {
+      event: webhookData.event || 'unknown',
+      txRef: check.txRef,
+      txId: check.transactionId,
+      reason: check.reason,
+    });
+    res.json({
+      received: true,
+      verified: false,
+      persisted: false,
+      activated: false,
+      provider: 'flutterwave',
+      reason: check.reason || 'Transaction non conforme.',
+    });
+    return;
+  }
+
+  try {
+    const processed = await processVerifiedPayment({
+      provider: 'flutterwave',
+      normalizedStatus: check.normalizedStatus,
+      txRef: check.txRef,
+      transactionId: check.transactionId,
+      amountFcfa: check.amount,
+      currency: check.currency,
+      planId: check.planId,
+      billingCycle: check.billingCycle,
+      userId: check.userId,
+      userEmail: check.customerEmail,
+      method: check.method,
+      source: 'webhook',
+    });
+
+    console.info('DOCUMIND Flutterwave webhook processed:', {
+      event: webhookData.event || 'unknown',
+      txRef: processed.txRef,
+      transactionId: check.transactionId,
+      outcome: processed.outcome,
+      alreadyProcessed: processed.alreadyProcessed,
+      activated: processed.activated,
+      amount: check.amount,
+      currency: check.currency,
+    });
+
+    res.json({
+      received: true,
+      verified: true,
+      persisted: processed.persisted,
+      activated: processed.activated,
+      alreadyProcessed: processed.alreadyProcessed,
+      status: processed.status,
+      provider: 'flutterwave',
+      txRef: processed.txRef,
+      transactionId: check.transactionId,
+      expiresAt: processed.expiresAt,
+      reason: processed.reason,
+    });
+  } catch (dbErr) {
+    // Return 503 on DB/IAM failure so Flutterwave keeps retrying until resolved
+    console.error('DOCUMIND webhook Firestore error:', dbErr instanceof Error ? dbErr.message : dbErr);
+    res.status(503).json({
+      received: false,
+      verified: true,
+      persisted: false,
+      activated: false,
+      error: isFirestorePermissionDenied(dbErr)
+        ? 'Accès Firestore serveur (roles/datastore.user) manquant. Notification à réessayer.'
+        : 'Erreur temporaire de persistance Firestore. Notification à réessayer.',
+    });
+  }
 });
 
 // File upload & extraction endpoint (PDF / DOCX / TXT)
@@ -756,7 +1078,17 @@ app.use((err: Error, _req: Request, res: Response, next: NextFunction) => {
   next(err);
 });
 
+// Ensure unknown API routes always return JSON 404 (never index.html)
+app.all('/api/*', (_req: Request, res: Response) => {
+  res.status(404).json({ error: 'Route API introuvable.' });
+});
+
 async function startServer() {
+  const distPath = path.resolve(process.cwd(), 'dist');
+  const distIndexPath = path.join(distPath, 'index.html');
+  const shouldServeStatic =
+    process.env.SERVE_STATIC !== 'false' && fs.existsSync(distIndexPath);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -764,17 +1096,40 @@ async function startServer() {
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(process.cwd(), 'dist');
+  } else if (shouldServeStatic) {
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      res.sendFile(distIndexPath);
+    });
+  } else {
+    app.get('/', (_req: Request, res: Response) => {
+      res.json({
+        ok: true,
+        service: 'documind-api',
+        mode: 'api-only',
+        health: '/api/health',
+      });
+    });
+    app.get('*', (_req: Request, res: Response) => {
+      res.status(404).json({ error: 'Route introuvable (mode API uniquement).' });
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`DOCUMIND AI server running on http://0.0.0.0:${PORT}`);
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    const mode = process.env.NODE_ENV !== 'production' ? 'dev' : shouldServeStatic ? 'production-fullstack' : 'production-api-only';
+    console.log(`DOCUMIND AI server running on http://0.0.0.0:${PORT} (${mode})`);
+    if (process.env.NODE_ENV === 'production' && allowedOrigins.size === 0) {
+      console.warn('DOCUMIND warning: APP_URL / CORS_ORIGINS are empty. Cross-origin frontend requests will be blocked by CORS.');
+    }
   });
+
+  const shutdown = (signal: string) => {
+    console.info(`DOCUMIND AI received ${signal}, shutting down gracefully...`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

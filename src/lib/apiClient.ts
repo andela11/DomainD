@@ -1,7 +1,14 @@
 import { parseFileInBrowser } from './clientFileParser.ts';
 import { auth } from './firebase.ts';
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '')
+  .trim()
+  .replace(/\/+$/, '')
+  .replace(/\/api$/i, '');
+
+export function getApiBaseUrl(): string {
+  return API_BASE_URL;
+}
 
 function apiUrl(endpoint: string): string {
   if (/^https?:\/\//i.test(endpoint)) return endpoint;
@@ -13,7 +20,7 @@ function isJsonContentType(res: Response): boolean {
 }
 
 function missingBackendMessage(): string {
-  return 'Le serveur backend DOCUMIND AI n’est pas encore connecté à cet hébergement (Cloudflare Pages héberge uniquement l’interface). Déployez le serveur Node.js puis configurez la variable VITE_API_BASE_URL.';
+  return 'Le serveur backend DOCUMIND AI n’est pas encore connecté à cet hébergement (Cloudflare héberge uniquement l’interface). Déployez le serveur Node.js puis configurez la variable VITE_API_BASE_URL.';
 }
 
 async function getAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
@@ -229,6 +236,7 @@ export async function fetchPaymentConfig(): Promise<PaymentConfigResponse> {
 
 export interface InitiatePaymentResponse {
   configured: boolean;
+  persisted?: boolean;
   status: 'pending' | 'unconfigured';
   txRef: string;
   provider: string;
@@ -261,6 +269,50 @@ export async function initiatePayment(payload: {
   const data = (await res.json().catch(() => ({}))) as { error?: string } & InitiatePaymentResponse;
   if (!res.ok) {
     throw new Error(data.error || 'Impossible d’initialiser le paiement.');
+  }
+  return data;
+}
+
+export interface VerifyPaymentResponse {
+  verified: boolean;
+  persisted: boolean;
+  activated: boolean;
+  alreadyProcessed?: boolean;
+  provider?: string;
+  status?: 'succeeded' | 'failed' | 'pending';
+  rawStatus?: string;
+  txRef?: string;
+  transactionId?: string;
+  amountFcfa?: number;
+  currency?: string;
+  planId?: 'personal' | 'pro' | 'business';
+  billingCycle?: 'monthly' | 'annual';
+  expiresAt?: string;
+  reason?: string;
+  note?: string;
+}
+
+export async function verifyPayment(payload: {
+  txRef?: string;
+  transactionId?: string;
+}): Promise<VerifyPaymentResponse> {
+  const authHeaders = await getAuthHeaders();
+  const res = await fetch(apiUrl('/api/payments/verify'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!isJsonContentType(res)) {
+    throw new Error(missingBackendMessage());
+  }
+
+  const data = (await res.json().catch(() => ({}))) as { error?: string } & VerifyPaymentResponse;
+  if (!res.ok) {
+    throw new Error(data.error || 'Impossible de vérifier la transaction auprès du serveur.');
   }
   return data;
 }

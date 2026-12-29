@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   CheckCircle2,
   Download,
   Loader2,
@@ -10,6 +11,7 @@ import {
 import { useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../contexts/AuthContext.tsx';
 import { useToast } from '../contexts/ToastContext.tsx';
+import { verifyPayment } from '../lib/apiClient.ts';
 import { triggerDownload } from '../lib/exporters.ts';
 import {
   exportAllUserDataJson,
@@ -30,7 +32,7 @@ import {
 import { PricingPage } from './PricingPage.tsx';
 
 export function ProfilePage({ onNavigate }: { onNavigate: (route: RouteKey) => void }) {
-  const { user, profile, isUnlimited, saveProfileFields, resendVerificationEmail, resetPassword, logout } = useAuth();
+  const { user, profile, isUnlimited, refreshProfile, saveProfileFields, resendVerificationEmail, resetPassword, logout } = useAuth();
   const { showToast } = useToast();
 
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
@@ -48,6 +50,10 @@ export function ProfilePage({ onNavigate }: { onNavigate: (route: RouteKey) => v
   const [error, setError] = useState('');
   const [requests, setRequests] = useState<SubscriptionRequest[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [paymentCheck, setPaymentCheck] = useState<{
+    state: 'verifying' | 'success' | 'pending' | 'error';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!profile) return;
@@ -64,6 +70,90 @@ export function ProfilePage({ onNavigate }: { onNavigate: (route: RouteKey) => v
     void listMySubscriptionRequests(user.uid).then(setRequests).catch(() => undefined);
     void listMyPayments(user.uid).then(setPayments).catch(() => undefined);
   }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashQueryIndex = window.location.hash.indexOf('?');
+    const hashParams =
+      hashQueryIndex >= 0
+        ? new URLSearchParams(window.location.hash.slice(hashQueryIndex + 1))
+        : new URLSearchParams();
+
+    const txRef = (searchParams.get('tx_ref') || hashParams.get('tx_ref') || '').trim();
+    const transactionId = (
+      searchParams.get('transaction_id') ||
+      hashParams.get('transaction_id') ||
+      ''
+    ).trim();
+    const flwStatus = (searchParams.get('status') || hashParams.get('status') || '').trim();
+
+    if (!txRef && !transactionId) return;
+
+    let cancelled = false;
+    setPaymentCheck({
+      state: 'verifying',
+      text: 'Vérification de votre transaction auprès de Flutterwave…',
+    });
+
+    void verifyPayment({
+      txRef: txRef || undefined,
+      transactionId: transactionId || undefined,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.verified && res.status === 'succeeded') {
+          const expiryText = res.expiresAt
+            ? ` Valable jusqu’au ${new Date(res.expiresAt).toLocaleDateString('fr-FR')}.`
+            : '';
+          if (res.activated) {
+            void refreshProfile().catch(() => undefined);
+            void listMyPayments(user.uid).then(setPayments).catch(() => undefined);
+          }
+          setPaymentCheck({
+            state: res.activated ? 'success' : 'pending',
+            text: res.activated
+              ? res.alreadyProcessed
+                ? `Paiement déjà confirmé et traité (${res.txRef || txRef}). Votre offre est active.${expiryText}`
+                : `Paiement confirmé (${res.txRef || txRef}). Votre offre a été activée automatiquement.${expiryText}`
+              : `Paiement confirmé par Flutterwave (${res.txRef || txRef} — ${(res.amountFcfa ?? 0).toLocaleString('fr-FR')} FCFA). ${res.note || 'Activation en cours de finalisation.'}`,
+          });
+        } else if (res.verified && res.status === 'pending') {
+          setPaymentCheck({
+            state: 'pending',
+            text: `Transaction en attente de confirmation (${res.txRef || txRef}).`,
+          });
+        } else {
+          setPaymentCheck({
+            state: 'error',
+            text:
+              res.reason ||
+              (flwStatus === 'cancelled'
+                ? 'Le paiement a été annulé.'
+                : 'La transaction n’a pas pu être confirmée.'),
+          });
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setPaymentCheck({
+          state: 'error',
+          text:
+            err instanceof Error
+              ? err.message
+              : 'Impossible de vérifier le paiement pour le moment.',
+        });
+      })
+      .finally(() => {
+        const cleanHash =
+          hashQueryIndex >= 0 ? window.location.hash.slice(0, hashQueryIndex) : window.location.hash;
+        window.history.replaceState({}, document.title, `${window.location.pathname}${cleanHash}`);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, refreshProfile]);
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
@@ -131,6 +221,27 @@ export function ProfilePage({ onNavigate }: { onNavigate: (route: RouteKey) => v
           Gérez vos coordonnées, votre sécurité de compte, vos données personnelles et votre abonnement DOCUMIND AI.
         </p>
       </div>
+
+      {paymentCheck && (
+        <div
+          className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm ${
+            paymentCheck.state === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : paymentCheck.state === 'error'
+                ? 'bg-red-50 border-red-200 text-red-800'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          {paymentCheck.state === 'verifying' ? (
+            <Loader2 className="w-4 h-4 shrink-0 mt-0.5 animate-spin" />
+          ) : paymentCheck.state === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+          ) : (
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          )}
+          <span>{paymentCheck.text}</span>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <form
